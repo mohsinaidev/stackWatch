@@ -1,0 +1,47 @@
+services:
+  stackwatch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stackwatch:local
+    container_name: ${STACKWATCH_CONTAINER_NAME:-stackwatch}
+    restart: unless-stopped
+    # Hard zero-swap RAM cap backed by docs/ram-sizing.md (112 MiB measured worst-case floor)
+    mem_limit: ${STACKWATCH_CONTAINER_MEMORY:-256m}
+    memswap_limit: ${STACKWATCH_CONTAINER_MEMORY:-256m}
+    mem_reservation: 128m
+    cpus: ${STACKWATCH_CONTAINER_CPUS:-1.0}
+    ports:
+      - "${STACKWATCH_HOST_PORT:-8443}:${PORT:-8443}"
+    environment:
+      BIND_HOST: 0.0.0.0
+      PORT: ${PORT:-8443}
+      STATE_DIRECTORY: /app/state
+      SQLITE_PATH: /app/state/stackwatch.sqlite3
+    volumes:
+      # Mounted directly instead of Compose env_file so '$' in scrypt ADMIN_PASSWORD_HASH is never interpolated.
+      - ${STACKWATCH_ENV_FILE:-./.env}:/app/.env:ro
+      - ${STACKWATCH_CERTS_DIR:-./certs}:/run/stackwatch-certs:ro
+      - ${STACKWATCH_CREDENTIALS_DIR:-./credentials}:/run/stackwatch-credentials:ro
+      - ${STACKWATCH_STATE_DIR:-./state}:/app/state
+      - ${STACKWATCH_SSH_DIR:-~/.ssh}:/run/stackwatch-ssh:ro
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-c",
+          "import os, ssl, urllib.request; ctx = ssl._create_unverified_context(); port = os.environ.get('PORT', '8443'); urllib.request.urlopen(f'https://127.0.0.1:{port}/healthz', context=ctx, timeout=5)",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
