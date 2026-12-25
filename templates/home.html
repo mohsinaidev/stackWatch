@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Notifications — stackWatch{% endblock %}
+{% block content %}
+<div class="badge">
+  <span class="dot"></span>
+  NOTIFICATIONS
+</div>
+<h1>stackWatch</h1>
+<div class="subtitle">Enable real-time server alert notifications on this device.</div>
+
+<div class="file-box">
+  <div class="status-row">
+    <span class="box-label status-label">Push Service</span>
+    {% if fcm_enabled %}
+    <span class="status-pill status-pill-ok">
+      <span class="dot"></span>
+      Ready
+    </span>
+    {% else %}
+    <span class="status-pill status-pill-muted">Disabled</span>
+    {% endif %}
+  </div>
+  <p class="panel-note">
+    Enroll this browser or iPhone Home Screen app to receive instant alerts when monitored services fail or recover.
+  </p>
+</div>
+
+<button
+  type="button"
+  class="download-btn notify-btn"
+  id="turnOnNotificationsBtn"
+  data-csrf="{{ csrf_token }}"
+  data-fcm-enabled="{{ 'true' if fcm_enabled else 'false' }}"
+  aria-label="Allow Server Notifications"
+  title="Allow Server Notifications"
+>
+  <svg
+    class="bell-icon"
+    viewBox="0 0 24 24"
+    width="18"
+    height="18"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+  </svg>
+  <span>Allow Server Notifications</span>
+</button>
+
+<div id="pushStatusBanner" class="alert alert-info hidden push-status" role="status"></div>
+
+<details class="instructions-details">
+  <summary class="instructions-summary">Setup tips for iPhone / Desktop</summary>
+  <div class="instructions-content">
+    <div class="steps">
+      <h4>iOS / iPhone (iOS 16.4+):</h4>
+      <ol>
+        <li>Install and trust the local Root CA from the HTTPS setup page.</li>
+        <li>Open stackWatch in Safari and tap <strong>Share &rarr; Add to Home Screen</strong>.</li>
+        <li>Launch from the Home Screen icon, then tap <strong>Allow Server Notifications</strong>.</li>
+      </ol>
+      <h4>Desktop (Chrome / Edge / Firefox):</h4>
+      <ol>
+        <li>Ensure this page is opened over trusted HTTPS.</li>
+        <li>Click <strong>Allow Server Notifications</strong> and accept the browser permission prompt.</li>
+      </ol>
+    </div>
+    <a href="/setup/certificate" class="link-btn guide-link">Open HTTPS setup guide</a>
+  </div>
+</details>
+
+<div class="action-row">
+  <a href="/setup/certificate" class="secondary-btn">
+    <svg class="btn-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    </svg>
+    <span>HTTPS Setup</span>
+  </a>
+  <form method="post" action="/logout" class="action-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="secondary-btn secondary-btn-danger">
+      <svg class="btn-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+        <polyline points="16 17 21 12 16 7" />
+        <line x1="21" y1="12" x2="9" y2="12" />
+      </svg>
+      <span>Sign out</span>
+    </button>
+  </form>
+</div>
+
+<div class="footer">
+  <div class="footer-meta">Encrypted session &middot; local monitor</div>
+</div>
+{% endblock %}

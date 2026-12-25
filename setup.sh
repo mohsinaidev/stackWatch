@@ -80,7 +80,11 @@ else
   fi
 fi
 
-# 6. Check optional tooling
+# 6. Seed default roles and configured admin user
+echo "Seeding default roles and admin superuser..."
+uv run python -m src.core.seed --env-file .env
+
+# 7. Check optional tooling
 echo "Checking optional tools:"
 for tool in mkcert openssl node gitleaks docker ssh; do
   if command -v "$tool" >/dev/null 2>&1; then
@@ -90,13 +94,13 @@ for tool in mkcert openssl node gitleaks docker ssh; do
   fi
 done
 
-# 7. Validate configuration
+# 8. Validate configuration
 if grep -q "REPLACE_ME_SALT" .env 2>/dev/null || [ "$NEEDS_PASSWORD" -eq 1 ]; then
   echo ""
   echo "=== Setup complete (admin password required) ==="
   echo "Next steps:"
-  echo "  1. Run: uv run stackwatch hash-password"
-  echo "  2. Paste ADMIN_PASSWORD_HASH into .env"
+  echo "  1. Run: make create-superuser  (or: ./scripts/create_superuser.sh)"
+  echo "  2. Optionally seed permissions: make seed-permissions"
   echo "  3. Run: make validate && make run"
 else
   echo "Validating .env configuration..."

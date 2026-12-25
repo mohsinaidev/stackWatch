@@ -1,0 +1,14 @@
+name: Setup Python
+description: Install uv and locked Python dependencies.
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v5
+      with:
+        enable-cache: true
+        python-version: "3.13"
+
+    - name: Install dependencies
+      run: uv sync --frozen --all-groups
+      shell: bash

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d1117" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('public.assets', filename='mohsinaidev-180.png') }}" />
+  <link rel="icon" type="image/png" href="{{ url_for('public.assets', filename='mohsinaidev-192.png') }}" />
+  <link rel="stylesheet" href="/static/css/app.css" />
+  <title>{% block title %}stackWatch{% endblock %}</title>
+</head>
+<body>
+  <main class="card">
+    <div class="avatar-wrapper">
+      <img class="avatar" src="{{ url_for('public.assets', filename='mohsinaidev-192.png') }}" alt="stackWatch" />
+    </div>
+    {% block content %}{% endblock %}
+  </main>
+
+  <script src="/static/js/app.js" defer></script>
+  {% if g.settings.fcm_enabled and g.session %}
+  <script id="publicFirebaseConfig" type="application/json">{{ g.settings.public_firebase_config()|tojson }}</script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js" defer></script>
+  <script src="/static/js/fcm.js" defer></script>
+  {% endif %}
+</body>
+</html>
