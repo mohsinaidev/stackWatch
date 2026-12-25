@@ -1,11 +1,9 @@
-"""Gunicorn single-worker threaded configuration with explicit supervisor lifecycle hooks."""
-
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-from stackwatch.core.config import load_dotenv_file
+from src.core.config import load_dotenv_file
 
 _env = {**load_dotenv_file(Path(".env")), **os.environ}
 

@@ -4,8 +4,8 @@ useDefault = true
 [allowlist]
 description = "Test fixtures, secret-redaction patterns, docs, and gitignored local runtime files"
 paths = [
-    '''tests/.*\.(py|cjs)$''',
-    '''src/stackwatch/core/redactor\.py$''',
+    '''src/web/tests/.*\.(py|cjs)$''',
+    '''src/core/redactor\.py$''',
     '''Makefile$''',
     '''README\.md$''',
     '''SECURITY\.md$''',
