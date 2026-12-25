@@ -4,15 +4,20 @@ import json
 import smtplib
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
-from email.message import EmailMessage
+from email.utils import make_msgid
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from config.settings import Settings
 from src.collectors.availability import AvailabilityCollector
-from src.core.redactor import escape_html, to_utc_iso, utc_now
+from src.core.redactor import escape_html, redact_text, to_utc_iso, utc_now
 from src.monitoring.choices import EventSeverity
 from src.notifications.choices import NotificationChannel
+from src.notifications.services.smtp_submission import (
+    SMTPAcceptanceUnknown,
+    SMTPSubmission,
+    default_smtp_sender,
+)
 from src.storage.db import Database, json_dumps
 
 
@@ -27,36 +32,6 @@ def compute_reporting_period(
     return start_local.astimezone(UTC), end_local.astimezone(UTC)
 
 
-def default_smtp_sender(
-    settings: Settings,
-    *,
-    subject: str,
-    html_body: str,
-    text_body: str,
-) -> None:
-    email_message = EmailMessage()
-    email_message["Subject"] = subject
-    email_message["From"] = settings.report_from
-    email_message["To"] = settings.report_to
-    email_message.set_content(text_body)
-    email_message.add_alternative(html_body, subtype="html")
-
-    if settings.smtp_tls_mode == "ssl":
-        with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=15) as smtp:
-            if settings.smtp_username:
-                smtp.login(settings.smtp_username, settings.smtp_password)
-            smtp.send_message(email_message)
-    else:
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as smtp:
-            smtp.ehlo()
-            if settings.smtp_tls_mode == "starttls":
-                smtp.starttls()
-                smtp.ehlo()
-            if settings.smtp_username:
-                smtp.login(settings.smtp_username, settings.smtp_password)
-            smtp.send_message(email_message)
-
-
 class DailyReportService:
     channel = NotificationChannel.EMAIL
 
@@ -65,7 +40,7 @@ class DailyReportService:
         db: Database,
         settings: Settings,
         availability: AvailabilityCollector,
-        smtp_sender: Callable[..., None] | None = None,
+        smtp_sender: Callable[..., SMTPSubmission | None] | None = None,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self.db = db
@@ -191,33 +166,81 @@ class DailyReportService:
             )
             return {"ok": False, "status": "skipped_disabled"}
 
+        message_id = make_msgid(domain="stackwatch.invalid")
+        with self.db.transaction() as connection:
+            attempt_id = connection.execute(
+                """INSERT INTO report_attempts(report_run_id, attempted_at, outcome, message_id)
+                   VALUES (?, ?, 'submission_pending', ?)""",
+                (report_run_id, now_iso, message_id),
+            ).lastrowid
+            connection.execute(
+                "UPDATE report_runs SET status = 'submission_pending' WHERE id = ?", (report_run_id,)
+            )
+
+        smtp_code = accepted = refused = None
+        error_detail = None
         try:
-            self.smtp_sender(
+            submission = self.smtp_sender(
                 self.settings,
                 subject=report_run["subject"],
                 html_body=report_run["html_body"],
                 text_body=report_run["text_body"],
+                message_id=message_id,
             )
-            self.db.execute(
-                "INSERT INTO report_attempts(report_run_id, attempted_at, outcome, error_detail) VALUES (?, ?, 'smtp_accepted', NULL)",
-                (report_run_id, now_iso),
-            )
-            self.db.execute(
-                "UPDATE report_runs SET status = 'smtp_accepted' WHERE id = ?",
-                (report_run_id,),
-            )
-            return {"ok": True, "status": "smtp_accepted"}
+            status = "smtp_accepted"
+            if submission is not None:
+                smtp_code = submission.smtp_code
+                accepted = submission.accepted_recipients
+                refused = submission.refused_recipients
+                if refused:
+                    status = "smtp_partially_accepted"
         except Exception as error:
-            error_detail = f"{type(error).__name__}: {error}"[:300]
-            self.db.execute(
-                "INSERT INTO report_attempts(report_run_id, attempted_at, outcome, error_detail) VALUES (?, ?, 'failed', ?)",
-                (report_run_id, now_iso, error_detail),
+            error_detail, _ = redact_text(f"{type(error).__name__}: {error}", max_chars=300)
+            status = "delivery_unknown" if isinstance(error, SMTPAcceptanceUnknown) else "delivery_failed"
+            if isinstance(error, smtplib.SMTPResponseException):
+                smtp_code = error.smtp_code
+            elif isinstance(error, smtplib.SMTPRecipientsRefused):
+                accepted = 0
+                refused = len(error.recipients)
+                codes = {reply[0] for reply in error.recipients.values()}
+                if len(codes) == 1:
+                    smtp_code = codes.pop()
+
+        with self.db.transaction() as connection:
+            connection.execute(
+                """UPDATE report_attempts SET outcome = ?, error_detail = ?, completed_at = ?,
+                   smtp_code = ?, accepted_recipients = ?, refused_recipients = ? WHERE id = ?""",
+                (
+                    "failed" if status == "delivery_failed" else status,
+                    error_detail,
+                    to_utc_iso(self.clock()),
+                    smtp_code,
+                    accepted,
+                    refused,
+                    attempt_id,
+                ),
             )
-            self.db.execute(
-                "UPDATE report_runs SET status = 'delivery_failed' WHERE id = ?",
-                (report_run_id,),
-            )
-            return {"ok": False, "status": "delivery_failed", "error": error_detail}
+            connection.execute("UPDATE report_runs SET status = ? WHERE id = ?", (status, report_run_id))
+        result: dict[str, Any] = {
+            "ok": status == "smtp_accepted",
+            "status": status,
+            "message_id": message_id,
+            "smtp_code": smtp_code,
+            "accepted_recipients": accepted,
+            "refused_recipients": refused,
+            "inbox_delivery": "unconfirmed",
+        }
+        if error_detail:
+            result["error"] = error_detail
+        return result
+
+    def delivery_history(self, report_run_id: int) -> list[dict[str, Any]]:
+        return self.db.fetch_all(
+            """SELECT id, attempted_at, completed_at, outcome, message_id, smtp_code,
+                      accepted_recipients, refused_recipients, error_detail
+               FROM report_attempts WHERE report_run_id = ? ORDER BY id DESC LIMIT 20""",
+            (report_run_id,),
+        )
 
     @staticmethod
     def _render_html(
