@@ -30,15 +30,15 @@ dev = [
 stackwatch = "src.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src"]
+packages = ["config", "src"]
 
 [tool.pytest.ini_options]
-testpaths = ["src/web/tests"]
+testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
 
 [tool.coverage.run]
-omit = ["src/web/tests/*"]
+omit = ["tests/*"]
 
 [tool.ruff]
 target-version = "py312"

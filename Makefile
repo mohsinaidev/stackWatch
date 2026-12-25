@@ -30,14 +30,14 @@ setup:
 	@./setup.sh
 
 run:
-	uv run gunicorn -c gunicorn.conf.py "src.wsgi:get_app()"
+	uv run gunicorn -c gunicorn.conf.py "config.wsgi:get_app()"
 
 validate:
 	uv run stackwatch validate-config --env-file .env --require-tls
 
 test:
-	uv run pytest --cov=src --cov-report=term-missing -v
-	node --test src/web/tests/fcm_notifications.test.cjs
+	uv run pytest --cov=config --cov=src --cov-report=term-missing -v
+	node --test tests/fcm_notifications.test.cjs
 
 lint:
 	uv run ruff check .
@@ -49,7 +49,7 @@ fix:
 	uv run ruff check . --fix
 
 typecheck:
-	uv run mypy src
+	uv run mypy config src
 
 gitleaks:
 	@if git rev-parse --verify HEAD >/dev/null 2>&1; then \
@@ -59,7 +59,7 @@ gitleaks:
 	fi
 
 security:
-	uv run bandit -r src/ --confidence-level high --severity-level medium --format screen
+	uv run bandit -r config/ src/ --confidence-level high --severity-level medium --format screen
 	uv run pip-audit
 	$(MAKE) gitleaks
 
