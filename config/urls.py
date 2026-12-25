@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 from flask import Blueprint, Flask
 
-from src.accounts.urls import auth_urlpatterns, device_urlpatterns
+from src.accounts.urls import auth_urlpatterns, device_urlpatterns, user_urlpatterns
 from src.core.urls import URLRule, home_urlpatterns, public_urlpatterns
 from src.monitoring.urls import urlpatterns as monitoring_urlpatterns
 from src.notifications.urls import urlpatterns as notifications_urlpatterns
@@ -33,6 +33,7 @@ def register_urls(app: Flask) -> None:
     app.register_blueprint(build_blueprint("home", home_urlpatterns))
     app.register_blueprint(build_blueprint("api_v1", device_urlpatterns, url_prefix="/api/v1"))
     app.register_blueprint(build_blueprint("api", device_urlpatterns, url_prefix="/api"))
+    app.register_blueprint(build_blueprint("accounts_v1", user_urlpatterns, url_prefix="/api/v1/accounts"))
     app.register_blueprint(
         build_blueprint("monitoring_v1", monitoring_urlpatterns, url_prefix="/api/v1/monitoring")
     )
