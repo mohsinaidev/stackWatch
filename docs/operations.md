@@ -61,7 +61,7 @@ make colima-down    # stop the stackWatch container
 make colima-stop    # stop both the container and the stackwatch Colima VM
 ```
 
-- **Independent remote SSH monitoring from inside Colima:** `docker-compose.yml` mounts `${STACKWATCH_SSH_DIR:-~/.ssh}` read-only into `/run/stackwatch-ssh`, and `deploy/docker-entrypoint.sh` copies it into `/home/stackwatch/.ssh` with `0700`/`0600` permissions owned by the non-root `stackwatch` user before starting Gunicorn. Any host alias configured in `~/.ssh/config` (with keys referenced via `~/.ssh/<key>` and host keys in `~/.ssh/known_hosts`) works seamlessly from inside Colima against any remote server.
+- **SSH key isolation:** the existing `docker-compose.yml` mounts only the file explicitly selected by `STACKWATCH_SSH_KEY_FILE`; it never mounts the personal SSH directory, config, other keys, or agent. Startup copies only that file for the non-root user. Connection details and a verified public host-key pin come from `.env`; personal aliases are not imported. Empty selection mounts `/dev/null` and exposes no key. See [SSH isolation and migration](ssh-isolation.md).
 - **Disabling Colima (bare Linux VPS / systemd):** Set `COLIMA_ENABLED=false` in `.env` (or run `COLIMA_ENABLED=false make setup`) to skip Colima and run natively with `make run` or the systemd unit below.
 - **Tuning allocated RAM:** Override `COLIMA_MEMORY_GIB` (default `1`) and `STACKWATCH_CONTAINER_MEMORY` (default `256m`) in `.env` or environment variables; see [deploy/colima.yaml](../deploy/colima.yaml) and [docs/configuration.md](configuration.md#colima-and-container-runtime).
 
@@ -164,7 +164,7 @@ and verify host-side loopback publishing/firewall rules separately after enrollm
 
 ## Remote SSH hosts
 
-stackWatch uses the OpenSSH client in non-interactive mode with strict host key checking, so nothing has to be installed on the servers it watches:
+stackWatch uses the OpenSSH client in non-interactive mode with strict host key checking. Container SSH ignores personal/system config and agents and requires explicit connection data; follow [SSH isolation](ssh-isolation.md). The following older alias/config form remains available only for native execution without `SSH_HOSTNAME`:
 
 ```text
 ssh -o BatchMode=yes \
@@ -179,10 +179,12 @@ ssh -o BatchMode=yes \
 
 ### Preparing a host
 
-1. Generate a dedicated SSH key pair for monitoring on the stackWatch host and `chmod 600` the private key.
-2. Add a host alias in `~/.ssh/config` that matches `PRODUCTION_SSH_HOST_ALIAS` or `STAGING_SSH_HOST_ALIAS`.
-3. Add the server's host key to `known_hosts` (or to `*_SSH_KNOWN_HOSTS_FILE`) before enabling the environment. `StrictHostKeyChecking=yes` is always set, so an unknown or changed host key makes the connection fail.
-4. Give the remote account only what the commands below need, then restrict the key as described in the next section.
+Use a dedicated restricted identity. For containers, select its key file and set
+the explicit hostname/user/port/public host-key pin as described in the isolation
+guide. For legacy native execution only, an SSH config alias and a known-hosts
+file are still supported. Never disable host-key checking. Setup and verification
+on staging and production are manual-only. Give the remote account only what the
+commands below need, then restrict the key as described in the next section.
 
 ### Commands stackWatch can run
 

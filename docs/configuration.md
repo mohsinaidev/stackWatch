@@ -70,9 +70,13 @@ There are three environment slots: `LOCAL_*`, `PRODUCTION_*`, and `STAGING_*`. D
 | `<ENV>_ENABLED` | `false` | Turns on polling for that slot |
 | `<ENV>_TRANSPORT` | `local` for `LOCAL`, `ssh` for the others | `local` is only allowed for the `LOCAL` slot |
 | `<ENV>_DOCKER_CONTEXT` | `default` | Docker `--context` for local transport |
-| `<ENV>_SSH_HOST_ALIAS` | *(empty)* | Host alias from `~/.ssh/config`. Needed for SSH collection; leave empty to only probe HTTP |
-| `<ENV>_SSH_IDENTITY_FILE` | *(empty)* | Private key, passed as `-i <file> -o IdentitiesOnly=yes` |
-| `<ENV>_SSH_KNOWN_HOSTS_FILE` | *(empty)* | `UserKnownHostsFile`. `StrictHostKeyChecking=yes` is always set |
+| `<ENV>_SSH_HOST_ALIAS` | *(empty)* | Required SSH collection label and host-key alias. In legacy native mode only, resolved through SSH config. Leave empty for HTTP-only probes |
+| `<ENV>_SSH_HOSTNAME` | *(empty)* | Actual hostname/IP. Required in containers; setting it also enables isolated SSH options in native mode |
+| `<ENV>_SSH_USER` | *(empty)* | Explicit monitoring account; required for isolated SSH |
+| `<ENV>_SSH_PORT` | `22` | Explicit port, 1–65535 |
+| `<ENV>_SSH_HOST_PUBLIC_KEY` | *(empty)* | One independently verified OpenSSH public server key (`algorithm base64-data`). Required for isolated SSH; used to create a temporary known-hosts file inside the runtime |
+| `<ENV>_SSH_IDENTITY_FILE` | `STACKWATCH_SSH_KEY_FILE` if set | Optional native per-slot key override, passed as `-i <file> -o IdentitiesOnly=yes`. Containers always use the staged selected key, `/home/stackwatch/.ssh/monitor_key` |
+| `<ENV>_SSH_KNOWN_HOSTS_FILE` | *(empty)* | Legacy native `UserKnownHostsFile`. Isolated SSH instead uses the explicit public host-key pin. `StrictHostKeyChecking=yes` remains mandatory |
 | `<ENV>_COMPOSE_DIRECTORY` | *(empty)* | Absolute path for `docker compose --project-directory`. Required for local transport |
 | `<ENV>_COMPOSE_PROJECT` | *(empty)* | Project name for `-p` and the Docker event label filter. Required for local transport |
 | `<ENV>_COMPOSE_FILES` | *(empty)* | Comma-separated Compose files passed with `-f` |
@@ -173,4 +177,9 @@ Read by `setup.sh`, `scripts/colima_env.sh`, and `docker-compose.yml`. Process e
 | `COLIMA_DISK_GIB` | `10` | Disk size in GiB for the `stackwatch` Colima VM |
 | `STACKWATCH_CONTAINER_MEMORY` | `256m` | Hard zero-swap RAM limit (`mem_limit` and `memswap_limit`) for the stackWatch container (see [docs/ram-sizing.md](ram-sizing.md)) |
 | `STACKWATCH_CONTAINER_CPUS` | `1.0` | CPU limit for the stackWatch container |
-| `STACKWATCH_SSH_DIR` | `~/.ssh` | Host SSH directory mounted read-only into the container and staged with `0700`/`0600` permissions for remote SSH monitoring |
+| `STACKWATCH_SSH_KEY_FILE` | *(empty)* | One existing nonempty private key file mounted read-only. The Colima launcher rejects symlinks. No automatic search or directory fallback; empty mounts `/dev/null` and enables no container SSH identity. Also supplies the default native identity for local config validation |
+| `STACKWATCH_CONTAINER_SSH` | `true` in Compose | Runtime marker set by the supplied Compose file. Requires explicit isolated SSH configuration and fixes the container identity path; do not disable it |
+
+`STACKWATCH_SSH_DIR` is removed. The Colima launcher refuses its nonempty legacy
+setting on startup; direct Compose no longer references it. See
+[SSH isolation and migration](ssh-isolation.md) before recreating an older container.

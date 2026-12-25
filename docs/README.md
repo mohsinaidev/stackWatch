@@ -8,6 +8,7 @@ stackWatch watches a few servers over read-only SSH (or local Docker) and sends 
 | [Configuration reference](configuration.md) | Where settings come from, startup validation, identifier regexes, and every variable with its default | Operators setting up a monitor |
 | [Operations runbook](operations.md) | systemd, restricting the SSH key on target servers, HTTPS and iPhone push, and troubleshooting | Operators running stackWatch |
 | [Read-only SSH requirement](ssh-read-only.md) | Required target-side restrictions, wrapper contract and manual verification | Operators preparing remote targets |
+| [SSH key isolation enhancement](ssh-isolation.md) | One selected key-file mount, explicit connection data, upgrade steps and the exact container boundary | Operators configuring SSH access |
 | [RAM sizing and benchmark](ram-sizing.md) | Isolated cgroup v2 RAM measurements, OOM cap verification, and factual 24/7 sizing justification | Operators choosing host or container RAM |
 | [HTTP API and CLI reference](api-and-cli.md) | Setup and enrollment CLI commands, routes, cookie, CSRF, and CSP rules, and JSON shapes | Developers working on the web or CLI code |
 | [Development and testing](development.md) | Local setup, `Makefile` targets, test doubles, CI, and checklists for new rules and collectors | Contributors |

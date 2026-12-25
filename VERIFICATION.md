@@ -2,6 +2,19 @@
 
 What was checked on the current codebase, how to re-run it, and what still has to be tried by hand on real devices and hosts.
 
+## SSH key isolation enhancement — 25 December 2026
+
+- Full Python suite: 241 passed after the SSH isolation changes. Ruff lint and
+  formatting, mypy, shell syntax checks and `git diff --check` passed.
+- Added `tests/test_ssh_isolation.py` covering selected-file staging without
+  sibling copies, unsafe-source rejection before service startup, missing config,
+  temporary public-pin cleanup, and Compose rendering with/without a selected key.
+  An offline `ssh -G` check confirms the explicit identity and isolated options.
+- Checks used synthetic test material and local configuration evaluation. No real
+  operator key was read, no Docker services were started, and no remote server
+  was accessed. Live container mount verification and target-side restrictions
+  remain operator-run checks in [the enhancement guide](docs/ssh-isolation.md).
+
 ## Automated checks
 
 Last run on 2026-12-25 against the current working tree. The tests use injected test doubles for SSH, HTTP, FCM, SMTP, and the AI CLIs, so they make no outside network calls. Some tests start local processes, and the certificate test needs `openssl` on `PATH`.
