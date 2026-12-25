@@ -121,7 +121,7 @@ can explicitly reopen enrollment.
 
 ## Alert rules
 
-`RuleEngine` (`RULE_VERSION = "2.0.0"`) opens incidents in six categories: `availability`, `deployments`, `application_errors`, `suspicious_activity`, `resources`, and `monitor_health`. The seventh subscription category, `recovery`, is used for the notification sent when an incident resolves.
+`RuleEngine` (`RULE_VERSION = "2.0.1"`) opens incidents in six categories: `availability`, `deployments`, `application_errors`, `suspicious_activity`, `resources`, and `monitor_health`. The seventh subscription category, `recovery`, is used for the notification sent when an incident resolves.
 
 | Source | Condition | Category | Severity | Auto-resolves |
 | --- | --- | --- | --- | --- |
@@ -141,6 +141,11 @@ can explicitly reopen enrollment.
 | Host resources | Root `/` disk >= `RULE_DISK_PERCENT_THRESHOLD` (critical at 95%) | `resources` | `warning` / `critical` | Yes, below threshold |
 | Host resources | Memory >= `RULE_MEMORY_PERCENT_THRESHOLD` (critical at 95%) | `resources` | `warning` / `critical` | Yes, below threshold |
 | Collector status | SSH, Docker events, log fetch, or resource snapshot failure | `monitor_health` | `warning` | Yes, on success |
+
+The sensitive-path rule checks the request path following an HTTP method in the
+log line, excluding its query string. Filesystem paths elsewhere in a message,
+such as django-environ's `/app/.env not found` startup message, do not trigger
+this rule. These messages still participate in other applicable rules.
 
 Requests to `/admin` and its subpaths do not trigger the sensitive-path rule by
 themselves, including HTTP 2xx responses. They remain in collected logs and still
