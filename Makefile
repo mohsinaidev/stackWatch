@@ -1,4 +1,4 @@
-.PHONY: help setup run validate test lint format fix typecheck check ci security gitleaks cert clean
+.PHONY: help setup run validate test lint format fix typecheck check ci security gitleaks build cert clean
 
 help:
 	@printf "\n"
@@ -21,6 +21,7 @@ help:
 	@printf "  \033[32mmake typecheck\033[0m   Run mypy type checker\n"
 	@printf "  \033[32mmake security\033[0m    Run all security checks (bandit + pip-audit + gitleaks)\n"
 	@printf "  \033[32mmake gitleaks\033[0m    Scan for secrets with Gitleaks\n"
+	@printf "  \033[32mmake build\033[0m       Build source distribution and wheel into dist/\n"
 	@printf "  \033[32mmake clean\033[0m       Remove build caches, coverage, and SARIF artifacts\n"
 	@printf "\n"
 
@@ -29,14 +30,14 @@ setup:
 	@./setup.sh
 
 run:
-	uv run gunicorn -c gunicorn.conf.py "stackwatch.wsgi:get_app()"
+	uv run gunicorn -c gunicorn.conf.py "src.wsgi:get_app()"
 
 validate:
 	uv run stackwatch validate-config --env-file .env --require-tls
 
 test:
-	uv run pytest --cov=stackwatch --cov-report=term-missing -v
-	node --test tests/fcm_notifications.test.cjs
+	uv run pytest --cov=src --cov-report=term-missing -v
+	node --test src/web/tests/fcm_notifications.test.cjs
 
 lint:
 	uv run ruff check .
@@ -70,6 +71,9 @@ ci:
 	$(MAKE) typecheck
 	$(MAKE) test
 	$(MAKE) gitleaks
+
+build:
+	uv build --out-dir dist
 
 cert:
 	@mkdir -p certs && chmod 700 certs
