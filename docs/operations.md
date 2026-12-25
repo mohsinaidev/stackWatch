@@ -1,6 +1,22 @@
 # Operations runbook
 
-How to run stackWatch under systemd, limit the SSH key on the servers it watches, set up HTTPS for iPhone Web Push, and work through common problems.
+How to run stackWatch in a RAM-bounded Colima environment or natively under systemd, limit the SSH key on the servers it watches, set up HTTPS for iPhone Web Push, and work through common problems.
+
+## Running in Colima (RAM-bounded VM + Docker)
+
+When `colima` and `docker` are installed, `make setup` automatically creates a dedicated `stackwatch` Colima profile (`1` CPU, `1 GiB` VM RAM, `10 GiB` disk, `autoActivate: false` so your existing `default` profile is untouched) and starts the stackWatch container with a hard zero-swap `256 MiB` RAM cap (`mem_limit = memswap_limit = 256m`), backed by the empirical measurements in [docs/ram-sizing.md](ram-sizing.md).
+
+```bash
+make setup          # bootstraps deps/.env/certs, provisions Colima VM, and launches stackWatch
+make colima-status  # inspect Colima VM status and live container RAM usage
+make colima-logs    # tail Gunicorn and supervisor logs
+make colima-down    # stop the stackWatch container
+make colima-stop    # stop both the container and the stackwatch Colima VM
+```
+
+- **Independent remote SSH monitoring from inside Colima:** `docker-compose.yml` mounts `${STACKWATCH_SSH_DIR:-~/.ssh}` read-only into `/run/stackwatch-ssh`, and `deploy/docker-entrypoint.sh` copies it into `/home/stackwatch/.ssh` with `0700`/`0600` permissions owned by the non-root `stackwatch` user before starting Gunicorn. Any host alias configured in `~/.ssh/config` (with keys referenced via `~/.ssh/<key>` and host keys in `~/.ssh/known_hosts`) works seamlessly from inside Colima against any remote server.
+- **Disabling Colima (bare Linux VPS / systemd):** Set `COLIMA_ENABLED=false` in `.env` (or run `COLIMA_ENABLED=false make setup`) to skip Colima and run natively with `make run` or the systemd unit below.
+- **Tuning allocated RAM:** Override `COLIMA_MEMORY_GIB` (default `1`) and `STACKWATCH_CONTAINER_MEMORY` (default `256m`) in `.env` or environment variables; see [deploy/colima.yaml](../deploy/colima.yaml) and [docs/configuration.md](configuration.md#colima-and-container-runtime).
 
 ## Running under systemd
 

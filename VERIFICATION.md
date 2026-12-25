@@ -4,17 +4,20 @@ What was checked on the current codebase, how to re-run it, and what still has t
 
 ## Automated checks
 
-Last run on 2026-12-25 against the working tree of `feat/core-and-docs`. The tests use injected test doubles for SSH, HTTP, FCM, SMTP, and the AI CLIs, so they make no outside network calls. Some tests start local processes, and the certificate test needs `openssl` on `PATH`.
+Last run on 2026-12-25 against the current working tree. The tests use injected test doubles for SSH, HTTP, FCM, SMTP, and the AI CLIs, so they make no outside network calls. Some tests start local processes, and the certificate test needs `openssl` on `PATH`.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Python tests | `uv run pytest --cov=src --cov-report=term-missing -v` | 21 passed, 93% statement coverage of `src/stackwatch` |
+| Python tests | `uv run pytest --cov=config --cov=src --cov-report=term-missing -v` | 51 passed, 94% statement coverage of `config` + `src` |
 | Browser FCM tests | `node --test tests/fcm_notifications.test.cjs` | 4 passed |
-| Formatting | `uv run ruff format --check .` | 44 files already formatted |
+| Formatting | `uv run ruff format --check --diff .` | 130 files already formatted |
 | Lint | `uv run ruff check .` | No issues |
-| Types | `uv run mypy src` | No issues in 24 source files |
-| Bandit (local gate) | `uv run bandit -r src/ --confidence-level high --severity-level medium` | No issues |
-| Secret scan | `gitleaks detect --no-git --config .gitleaks.toml` | No leaks |
+| Types | `uv run mypy config src` | No issues in 105 source files |
+| Bandit (local gate) | `uv run bandit -r config/ src/ --confidence-level high --severity-level medium` | No issues |
+| Dependency audit | `uv run pip-audit` | No known vulnerabilities |
+| Secret scan | `gitleaks detect --config .gitleaks.toml` | No leaks |
+| Isolated RAM & cgroup v2 cap benchmark | `make benchmark-ram` | Steady state ~43–47 MiB PSS; 30-day DB + 24h report peak 54.59 MiB; 4x concurrent `scrypt` floor 112 MiB (96 MiB OOM-kills, 112 MiB+ passes); 60 s soak delta -0.61 MiB ([docs/ram-sizing.md](docs/ram-sizing.md)) |
+| Colima RAM-bounded container runtime | `scripts/colima_env.sh up` (`colima-stackwatch`: 1 CPU, 1 GiB VM, `256m` zero-swap container cap) | `/healthz` 200 OK, `scrypt` login + CSRF + heartbeats API verified, non-root `stackwatch` user, `OpenSSH_10.0p2` staged `0700`/`0600`, live usage `50.95–51.06 MiB / 256 MiB` |
 
 Coverage is a statement count, not proof that every path is right. Two features with tests do not run in production yet: deployment detection (the test seeds a container ID that the supervisor never stores) and the local network check (the test injects a `local_net_check` that `create_app()` does not pass by default).
 
