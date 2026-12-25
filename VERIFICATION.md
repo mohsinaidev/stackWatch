@@ -33,7 +33,7 @@ Coverage is a statement count, not proof that every path is right. Two features 
 
 ### `tests/test_full_coverage.py` (13 tests)
 
-1. `test_cli_and_wsgi`: `hash-password` and `validate-config` exit codes, and `src.wsgi:get_app()`.
+1. `test_cli_and_wsgi`: `hash-password` and `validate-config` exit codes, and `config.wsgi:get_app()`.
 2. `test_config_dotenv_and_validation_errors`: `.env` parsing and validation errors for auth, TLS, environments, timezones, FCM, SMTP, and AI CLI settings.
 3. `test_redactor_ansi_and_auth_edges`: ANSI stripping, secret patterns (Bearer, JWT, AWS, GitHub, Google and other API keys, URL credentials, PEM keys), truncation markers, UTC helpers, and auth edge cases.
 4. `test_db_prune_retention_and_rollback`: `RETENTION_DAYS` pruning that keeps open incidents, and `BEGIN IMMEDIATE` rollback.
