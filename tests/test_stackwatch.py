@@ -113,11 +113,13 @@ class StackWatchTestCase(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    # 1. Stateless ENV-only auth (zero auth tables in SQLite)
+    # 1. Stateless ENV-only session auth (no session tables) + domain tables
     def test_stateless_auth_lifecycle_and_zero_auth_tables(self) -> None:
         tables = set(self.db.table_names())
-        for forbidden in ("users", "sessions", "login_attempts", "enrollments"):
+        for forbidden in ("sessions", "login_attempts", "enrollments"):
             self.assertNotIn(forbidden, tables)
+        for required in ("roles", "users", "event_definitions", "role_events", "events", "notifications"):
+            self.assertIn(required, tables)
 
         self.assertTrue(verify_password("StrongTestPass!2026", self.pw_hash))
         self.assertFalse(verify_password("wrong", self.pw_hash))
