@@ -17,11 +17,14 @@ from src.notifications.services.message import (
 )
 from src.storage.db import Database, json_dumps
 
-RULE_VERSION = "2.0.0"
+RULE_VERSION = "2.0.1"
 
 SENSITIVE_PATH_RE = re.compile(
     r"(?i)(?:/\.env(?:\.[a-z0-9_-]+)?|/\.git(?:/config|/HEAD)?|/wp-login\.php|/phpmyadmin|"
     r"/actuator(?:/env|/heapdump)?|/\.aws/credentials|/config\.ya?ml)"
+)
+HTTP_REQUEST_RE = re.compile(
+    r"\b(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT)\s+(?P<target>/[^\s\"']*)"
 )
 HTTP_STATUS_RE = re.compile(r"(?:\s|status[=:]\s*)([1-5]\d{2})\b")
 TRACEBACK_RE = re.compile(r"(?i)(traceback \(most recent call last\)|unhandled exception|fatal error|panic:)")
@@ -69,7 +72,10 @@ class RuleEngine:
             status_match = HTTP_STATUS_RE.search(message)
             status_code = int(status_match.group(1)) if status_match else None
 
-            path_match = SENSITIVE_PATH_RE.search(message)
+            # Filesystem paths in startup messages are not evidence of an HTTP probe.
+            request_match = HTTP_REQUEST_RE.search(message)
+            request_path = request_match.group("target").partition("?")[0] if request_match else ""
+            path_match = SENSITIVE_PATH_RE.search(request_path)
             if path_match:
                 probe_path = path_match.group(0)
                 succeeded = status_code is not None and 200 <= status_code < 300

@@ -79,3 +79,50 @@ def test_other_sensitive_paths_keep_their_alerts(
     assert incidents[0]["category"] == "suspicious_activity"
     assert incidents[0]["severity"] == severity
     assert rules.db.fetch_one("SELECT COUNT(*) AS count FROM outbox_notifications")["count"] == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "[I 261225 18:52:18 environ:1105](B /app/.env not found - "
+        "if you're not configuring your environment separately, check this.",
+        "INFO Loaded environment from /app/.env",
+        "INFO Loaded environment from /app/.env.local",
+        "WARNING Cannot read /app/config.yaml",
+        "INFO Read 200 settings from /app/.env",
+        "WARNING /app/.env not found status=404",
+        '"GET /health HTTP/1.1" 200 configuration=/app/.env',
+        '"GET /health?next=/.env HTTP/1.1" 200',
+    ],
+)
+def test_filesystem_mentions_do_not_create_sensitive_path_alerts(rules: RuleEngine, message: str) -> None:
+    assert rules.evaluate_log_batch("local", "flower", [{"message": message}]) == []
+    assert rules.db.fetch_one("SELECT COUNT(*) AS count FROM incidents")["count"] == 0
+    assert rules.db.fetch_one("SELECT COUNT(*) AS count FROM outbox_notifications")["count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("message", "severity"),
+    [
+        ('INFO: client - "GET /.env HTTP/1.1" 404 Not Found', "warning"),
+        ('"HEAD /.env.local HTTP/1.1" 200', "critical"),
+        ("[W 261225 18:52:18 web:2407] 404 GET /.env (client) 0.30ms", "warning"),
+        ('"GET /.env?download=1 HTTP/2.0" 200', "critical"),
+        ("GET /.env", "warning"),
+    ],
+)
+def test_sensitive_request_targets_still_alert(rules: RuleEngine, message: str, severity: str) -> None:
+    incidents = rules.evaluate_log_batch("local", "flower", [{"message": message}])
+    assert len(incidents) == 1
+    assert incidents[0]["category"] == "suspicious_activity"
+    assert incidents[0]["severity"] == severity
+    assert rules.db.fetch_one("SELECT COUNT(*) AS count FROM outbox_notifications")["count"] == 1
+
+
+def test_exception_mentioning_environment_file_still_alerts(rules: RuleEngine) -> None:
+    incidents = rules.evaluate_log_batch(
+        "local", "flower", [{"message": "Unhandled exception reading /app/.env"}]
+    )
+    assert len(incidents) == 1
+    assert incidents[0]["category"] == "application_errors"
+    assert incidents[0]["severity"] == "critical"
