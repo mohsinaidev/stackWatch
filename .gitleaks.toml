@@ -1,0 +1,25 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures, secret-redaction patterns, docs, and gitignored local runtime files"
+paths = [
+    '''tests/.*\.(py|cjs)$''',
+    '''src/stackwatch/core/redactor\.py$''',
+    '''Makefile$''',
+    '''README\.md$''',
+    '''SECURITY\.md$''',
+    '''\.env\.example$''',
+    '''\.venv/.*''',
+    '''__pycache__/.*''',
+    '''\.env$''',
+    '''LOCAL_ACCESS\.md$''',
+    '''LOCAL_SETUP\.md$''',
+    '''certs/.*''',
+    '''credentials/.*''',
+    '''state/.*''',
+]
+regexes = [
+    '''scrypt\$16384\$8\$1\$REPLACE_ME_SALT\$REPLACE_ME_DERIVED_KEY''',
+    '''REPLACE_WITH_AT_LEAST_32_RANDOM_CHARACTERS_HEX''',
+]
