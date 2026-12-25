@@ -10,6 +10,7 @@ from uuid import UUID
 from config.settings import NOTIFICATION_CATEGORIES, Settings
 from src.accounts.choices import DeviceStatus
 from src.accounts.models import Device
+from src.accounts.services.enrollment import EnrollmentClosedError, EnrollmentPolicy
 from src.core.choices import Environment
 from src.core.redactor import parse_utc_iso, to_utc_iso, utc_now
 from src.storage.db import Database, json_dumps
@@ -31,6 +32,7 @@ class DeviceManager:
         self.db = db
         self.settings = settings
         self.clock = clock
+        self.enrollment = EnrollmentPolicy(db, settings) if settings.enrollment_auto_close else None
 
     @staticmethod
     def _normalize_environments(
@@ -75,6 +77,8 @@ class DeviceManager:
         environments: Sequence[str] | None = None,
         categories: Sequence[str] | None = None,
         user_id: UUID | str | None = None,
+        enroll_and_close: bool = False,
+        allow_closed: bool = False,
     ) -> dict[str, Any]:
         token_clean = (fcm_token or "").strip()
         if len(token_clean) < 20 or len(token_clean) > 4096:
@@ -95,10 +99,31 @@ class DeviceManager:
         token_hash = hashlib.sha256(token_clean.encode("utf-8")).hexdigest()
 
         with self.db.transaction() as connection:
+            if enroll_and_close and self.enrollment is not None and not allow_closed:
+                policy = connection.execute("SELECT closed FROM enrollment_policy WHERE id = 1").fetchone()
+                if policy is None or policy["closed"]:
+                    raise EnrollmentClosedError(
+                        "Enrollment is closed. Manage devices from the monitoring laptop."
+                    )
             existing = connection.execute(
-                "SELECT id, user_id FROM devices WHERE fcm_token_hash = ?",
+                "SELECT id, user_id, status, revoked_at FROM devices WHERE fcm_token_hash = ?",
                 (token_hash,),
             ).fetchone()
+
+            already_active = (
+                existing is not None
+                and existing["status"] == DeviceStatus.ACTIVE.value
+                and existing["revoked_at"] is None
+            )
+            if not already_active:
+                active_count = connection.execute(
+                    "SELECT COUNT(*) AS cnt FROM devices WHERE status = ? AND revoked_at IS NULL",
+                    (DeviceStatus.ACTIVE.value,),
+                ).fetchone()["cnt"]
+                if int(active_count) >= self.settings.max_devices:
+                    raise DeviceSubscriptionError(
+                        f"Maximum active devices limit ({self.settings.max_devices}) reached."
+                    )
 
             if existing is not None:
                 device_id = int(existing["id"])
@@ -123,14 +148,6 @@ class DeviceManager:
                     ),
                 )
             else:
-                active_count = connection.execute(
-                    "SELECT COUNT(*) AS cnt FROM devices WHERE status = ? AND revoked_at IS NULL",
-                    (DeviceStatus.ACTIVE.value,),
-                ).fetchone()["cnt"]
-                if int(active_count) >= self.settings.max_devices:
-                    raise DeviceSubscriptionError(
-                        f"Maximum active devices limit ({self.settings.max_devices}) reached."
-                    )
                 cursor = connection.execute(
                     """
                     INSERT INTO devices(
@@ -155,6 +172,13 @@ class DeviceManager:
                 )
                 assert cursor.lastrowid is not None
                 device_id = int(cursor.lastrowid)
+
+            if enroll_and_close and self.enrollment is not None:
+                active_count = connection.execute(
+                    "SELECT COUNT(*) FROM devices WHERE status = 'active' AND revoked_at IS NULL"
+                ).fetchone()[0]
+                if active_count >= self.settings.max_devices:
+                    self.enrollment.close_in_transaction(connection)
 
         device = self.get_device(device_id)
         assert device is not None
@@ -273,6 +297,8 @@ class FCMTokenService:
         environments: Sequence[str] | None = None,
         categories: Sequence[str] | None = None,
         user_id: UUID | str | None = None,
+        enroll_and_close: bool = False,
+        allow_closed: bool = False,
     ) -> dict[str, Any]:
         return self._devices.register_device(
             fcm_token=fcm_token,
@@ -281,6 +307,8 @@ class FCMTokenService:
             environments=environments,
             categories=categories,
             user_id=user_id,
+            enroll_and_close=enroll_and_close,
+            allow_closed=allow_closed,
         )
 
     def revoke_token(self, device_id: int) -> bool:

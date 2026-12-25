@@ -8,13 +8,20 @@ from typing import Any
 
 from config.settings import Settings
 from src.core.redactor import parse_utc_iso, redact_text, to_utc_iso, utc_now
+from src.notifications.services.message import (
+    append_container_id,
+    clean_notification_text,
+    format_notification_title,
+    format_service_text,
+    service_display_name,
+)
 from src.storage.db import Database, json_dumps
 
 RULE_VERSION = "2.0.0"
 
 SENSITIVE_PATH_RE = re.compile(
     r"(?i)(?:/\.env(?:\.[a-z0-9_-]+)?|/\.git(?:/config|/HEAD)?|/wp-login\.php|/phpmyadmin|"
-    r"/admin(?:/login|/config)?|/actuator(?:/env|/heapdump)?|/\.aws/credentials|/config\.ya?ml)"
+    r"/actuator(?:/env|/heapdump)?|/\.aws/credentials|/config\.ya?ml)"
 )
 HTTP_STATUS_RE = re.compile(r"(?:\s|status[=:]\s*)([1-5]\d{2})\b")
 TRACEBACK_RE = re.compile(r"(?i)(traceback \(most recent call last\)|unhandled exception|fatal error|panic:)")
@@ -151,6 +158,7 @@ class RuleEngine:
                     severity="warning",
                     fingerprint=f"http_404_spike:{service}",
                     title=f"Elevated HTTP 404 spike in {service} ({count_404} observed)",
+                    description=f"HTTP 404 responses in the latest collected logs: {count_404}.",
                     evidence={"count": count_404},
                     source_refs=[f"logs:{environment}:{service}"],
                 )
@@ -164,6 +172,7 @@ class RuleEngine:
                     severity="warning",
                     fingerprint=f"validation_spike:{service}",
                     title=f"Validation error spike in {service} ({count_validation} observed)",
+                    description=f"Validation errors in the latest collected logs: {count_validation}.",
                     evidence={"count": count_validation},
                     source_refs=[f"logs:{environment}:{service}"],
                 )
@@ -200,6 +209,7 @@ class RuleEngine:
                 severity="critical",
                 fingerprint=f"docker_oom:{service}",
                 title=f"Container {service} killed for out-of-memory (OOM)",
+                description="Docker killed the container because it ran out of memory.",
                 evidence=event,
                 source_refs=[f"docker_events:{environment}"],
             )
@@ -211,6 +221,7 @@ class RuleEngine:
                 severity="critical",
                 fingerprint=f"docker_unhealthy:{service}",
                 title=f"Container {service} transitioned to unhealthy",
+                description="The container is running, but its health check is failing.",
                 evidence=event,
                 source_refs=[f"docker_events:{environment}"],
             )
@@ -222,6 +233,7 @@ class RuleEngine:
                 fingerprint=f"docker_unhealthy:{service}",
                 summary=f"Container {service} recovered to healthy.",
                 notify_recovery=True,
+                container_id=str(event.get("container_id", "")),
             )
         if action == "die" and exit_code not in (None, 0):
             severity = "critical" if exit_code in (137, 139) else "warning"
@@ -232,6 +244,7 @@ class RuleEngine:
                 severity=severity,
                 fingerprint=f"docker_die:{service}:{exit_code}",
                 title=f"Container {service} exited with code {exit_code}",
+                description=f"The container exited with an error (code {exit_code}).",
                 evidence=event,
                 source_refs=[f"docker_events:{environment}"],
             )
@@ -243,6 +256,7 @@ class RuleEngine:
                 severity="warning",
                 fingerprint=f"docker_stop:{service}",
                 title=f"Container {service} stopped ({action})",
+                description=f"Docker reported a {action} event for this container.",
                 evidence=event,
                 source_refs=[f"docker_events:{environment}"],
             )
@@ -254,6 +268,7 @@ class RuleEngine:
                 severity="warning",
                 fingerprint=f"docker_restart:{service}",
                 title=f"Container {service} restarted",
+                description="Docker reported a container restart.",
                 evidence=event,
                 source_refs=[f"docker_events:{environment}"],
             )
@@ -282,6 +297,7 @@ class RuleEngine:
                     int(row["id"]),
                     summary=f"Container {service} started.",
                     notify_recovery=True,
+                    container_id=str(event.get("container_id", "")),
                 )
             return last_resolved
         return None
@@ -295,7 +311,7 @@ class RuleEngine:
         image_ref: str,
         reason: str,
     ) -> dict[str, Any]:
-        fingerprint_id = container_id[:12] if container_id else image_ref[:32]
+        fingerprint_id = container_id or image_ref
         return self.upsert_incident(
             environment=environment,
             service=service,
@@ -303,6 +319,7 @@ class RuleEngine:
             severity="informational",
             fingerprint=f"deployment:{service}:{fingerprint_id}",
             title=f"Deployment / container change in {service}",
+            description="A different container was detected for this service.",
             evidence={
                 "container_id": container_id,
                 "image_ref": image_ref,
@@ -342,7 +359,8 @@ class RuleEngine:
                 category="availability",
                 severity="critical",
                 fingerprint=fingerprint,
-                title=f"{environment.title()} backend unreachable ({error_class or status})",
+                title=f"Backend unreachable ({error_class or status})",
+                description=f"The health check failed {consecutive_failures} times in a row.",
                 evidence={
                     "status": status,
                     "error_class": error_class,
@@ -364,7 +382,8 @@ class RuleEngine:
                 category="resources",
                 severity=severity,
                 fingerprint=fingerprint,
-                title=f"Root filesystem usage at {disk_percent}% on {environment}",
+                title=f"Root filesystem usage at {disk_percent}%",
+                description=f"Disk usage has reached the {self.settings.rule_disk_percent_threshold}% alert threshold.",
                 evidence={
                     "disk_percent": disk_percent,
                     "threshold": self.settings.rule_disk_percent_threshold,
@@ -392,7 +411,8 @@ class RuleEngine:
                 category="resources",
                 severity=severity,
                 fingerprint=fingerprint,
-                title=f"Host memory usage at {mem_percent}% on {environment}",
+                title=f"Host memory usage at {mem_percent}%",
+                description=f"Memory usage has reached the {self.settings.rule_memory_percent_threshold}% alert threshold.",
                 evidence={
                     "mem_percent": mem_percent,
                     "threshold": self.settings.rule_memory_percent_threshold,
@@ -424,7 +444,8 @@ class RuleEngine:
                 category="monitor_health",
                 severity="warning",
                 fingerprint=fingerprint,
-                title=f"Monitoring collection failed for {component} on {environment}",
+                title=f"Monitoring collection failed for {component}",
+                description="The latest check failed. Monitoring data may be incomplete.",
                 evidence={"component": component, "error": error_detail[:300]},
                 source_refs=[f"monitor_health:{environment}"],
             )
@@ -438,16 +459,25 @@ class RuleEngine:
         )
 
     @staticmethod
-    def _format_notification_body(service: str, severity: str, now_iso: str, evidence: dict[str, Any]) -> str:
+    def _format_notification_body(service: str, evidence: dict[str, Any], description: str | None) -> str:
         excerpt = ""
         if isinstance(evidence.get("excerpt"), str) and evidence["excerpt"].strip():
             excerpt = evidence["excerpt"].strip()
         elif isinstance(evidence.get("samples"), list) and evidence["samples"]:
             excerpt = str(evidence["samples"][0]).strip()
         if excerpt:
-            clean_excerpt, _ = redact_text(excerpt, max_chars=170)
-            return f"[{service}] {clean_excerpt}"
-        return f"Service: {service} | Severity: {severity} | {now_iso}"
+            clean_excerpt = clean_notification_text(excerpt)
+            if clean_excerpt:
+                return append_container_id(
+                    f"[{service_display_name(service)}] {clean_excerpt}",
+                    str(evidence.get("container_id", "")),
+                )
+        return append_container_id(
+            clean_notification_text(
+                format_service_text(description or f"Check {service} for details.", service)
+            ),
+            str(evidence.get("container_id", "")),
+        )
 
     def upsert_incident(
         self,
@@ -461,6 +491,7 @@ class RuleEngine:
         evidence: dict[str, Any],
         source_refs: Sequence[str],
         force_notify: bool = False,
+        description: str | None = None,
     ) -> dict[str, Any]:
         now = self.clock()
         now_iso = to_utc_iso(now)
@@ -550,7 +581,7 @@ class RuleEngine:
             if should_notify and (severity in {"critical", "warning"} or force_notify):
                 dedup_bucket = now_iso[:16]
                 dedup_key = f"inc:{incident_id}:{transition}:{dedup_bucket}"
-                body = self._format_notification_body(service, severity, now_iso, evidence)
+                body = self._format_notification_body(service, evidence, description)
                 connection.execute(
                     """
                     INSERT OR IGNORE INTO outbox_notifications(
@@ -565,7 +596,7 @@ class RuleEngine:
                         environment,
                         category,
                         severity,
-                        f"[{environment.upper()}] {safe_title}",
+                        format_notification_title(environment, safe_title, service=service),
                         body,
                         now_iso,
                         now_iso,
@@ -581,6 +612,7 @@ class RuleEngine:
         summary: str = "Marked resolved.",
         *,
         notify_recovery: bool = False,
+        container_id: str = "",
     ) -> dict[str, Any] | None:
         now_iso = to_utc_iso(self.clock())
         with self.db.transaction() as connection:
@@ -612,8 +644,13 @@ class RuleEngine:
                         dedup_key,
                         incident_id,
                         row["environment"],
-                        f"[{row['environment'].upper()} RECOVERED] {row['title']}",
-                        f"{summary} ({now_iso})",
+                        format_notification_title(
+                            row["environment"], f"{row['service']} recovered", service=row["service"]
+                        ),
+                        append_container_id(
+                            clean_notification_text(format_service_text(summary, row["service"])),
+                            container_id,
+                        ),
                         now_iso,
                         now_iso,
                     ),
@@ -629,6 +666,7 @@ class RuleEngine:
         fingerprint: str,
         summary: str,
         notify_recovery: bool = True,
+        container_id: str = "",
     ) -> dict[str, Any] | None:
         row = self.db.fetch_one(
             """
@@ -641,4 +679,6 @@ class RuleEngine:
         )
         if not row:
             return None
-        return self.resolve_incident(int(row["id"]), summary=summary, notify_recovery=notify_recovery)
+        return self.resolve_incident(
+            int(row["id"]), summary=summary, notify_recovery=notify_recovery, container_id=container_id
+        )

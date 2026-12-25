@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from src.monitoring.api.v1.views.archive import (
+    ArchiveCollectionView,
+    ArchiveConfirmDeleteView,
+    ArchiveItemView,
+    ArchiveRetryAIView,
+)
 from src.monitoring.api.v1.views.event import (
     EventCollectionView,
     EventDefinitionCollectionView,
@@ -16,6 +22,10 @@ from src.monitoring.api.v1.views.uptime import (
 )
 
 __all__ = [
+    "ArchiveCollectionView",
+    "ArchiveConfirmDeleteView",
+    "ArchiveItemView",
+    "ArchiveRetryAIView",
     "EventCollectionView",
     "EventDefinitionCollectionView",
     "EventItemView",

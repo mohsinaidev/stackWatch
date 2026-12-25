@@ -185,7 +185,7 @@ class PushDeliveryService:
         payload = {
             "data": {
                 "title": "stackWatch test notification",
-                "body": f"Notifications are active. Test sent at {now_iso}.",
+                "body": "Notifications are working. You're ready to receive server alerts.",
                 "tag": f"test-{device_id}-{now_iso}",
                 "link": "/",
                 "environment": "test",

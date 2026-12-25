@@ -707,7 +707,7 @@ class FullCoverageTestCase(unittest.TestCase):
             llm_enabled=True,
             llm_provider="antigravity",
         )
-        # Pre-seed a cursor with an old container_id so start triggers deployment detection
+        # Legacy cursor provides the baseline; the current snapshot detects replacement.
         self.db.execute(
             """INSERT INTO collection_cursors(source_key, environment, service, cursor_value, container_id, updated_at)
                VALUES ('logs:local:django', 'local', 'django', '2026-12-25T09:00:00Z', 'oldcid111111', '2026-12-25T09:00:00Z')"""
@@ -715,6 +715,14 @@ class FullCoverageTestCase(unittest.TestCase):
 
         def fake_runner(argv, timeout, max_b):
             cmd = " ".join(argv)
+            if "ps" in argv:
+                return {
+                    "exit_code": 0,
+                    "stdout": json.dumps(
+                        {"Service": "django", "ID": "newcid222222", "State": "running", "Image": "app:v2"}
+                    ),
+                    "stderr": "",
+                }
             if "events" in cmd:
                 return {
                     "exit_code": 0,
@@ -932,14 +940,18 @@ class FullCoverageTestCase(unittest.TestCase):
             report_from="a@example.invalid",
             report_to="b@example.invalid",
         )
-        with patch("src.notifications.services.email_report.smtplib.SMTP_SSL") as mock_ssl:
+        with patch("src.notifications.services.smtp_submission.ReceiptSMTPSSL") as mock_ssl:
+            mock_ssl.return_value.data_reply = (250, b"OK")
+            mock_ssl.return_value.send_message.return_value = {}
             default_smtp_sender(s_ssl, subject="s", html_body="<b>h</b>", text_body="t")
-            mock_ssl.return_value.__enter__.return_value.send_message.assert_called_once()
+            mock_ssl.return_value.send_message.assert_called_once()
 
         s_tls = replace(s_ssl, smtp_port=587, smtp_tls_mode="starttls")
-        with patch("src.notifications.services.email_report.smtplib.SMTP") as mock_smtp:
+        with patch("src.notifications.services.smtp_submission.ReceiptSMTP") as mock_smtp:
+            mock_smtp.return_value.data_reply = (250, b"OK")
+            mock_smtp.return_value.send_message.return_value = {}
             default_smtp_sender(s_tls, subject="s", html_body="<b>h</b>", text_body="t")
-            mock_smtp.return_value.__enter__.return_value.starttls.assert_called_once()
+            mock_smtp.return_value.starttls.assert_called_once()
 
         avail = AvailabilityCollector(self.db, clock=self.clock)
         rep_off = DailyReportService(self.db, self.settings, avail, clock=self.clock)

@@ -13,6 +13,7 @@ from config.security import SESSION_COOKIE_NAME
 from config.settings import Settings, load_settings, validate_settings
 from config.urls import register_urls
 from src.core.redactor import utc_now
+from src.notifications.services.smtp_submission import SMTPSubmission
 
 __all__ = ["SESSION_COOKIE_NAME", "create_app"]
 
@@ -25,9 +26,12 @@ def create_app(
     ssh_runner: Callable[..., dict[str, object]] | None = None,
     http_probe: Callable[..., Any] | None = None,
     fcm_transport: Any | None = None,
-    smtp_sender: Callable[..., None] | None = None,
+    smtp_sender: Callable[..., SMTPSubmission | None] | None = None,
     llm_provider_call: Callable[..., Any] | None = None,
     llm_cli_runner: Callable[..., tuple[int, str, str]] | None = None,
+    archive_ai_provider_call: Callable[..., Any] | None = None,
+    archive_ai_cli_runner: Callable[..., tuple[int, str, str]] | None = None,
+    archive_ai_cli_resolver: Callable[..., list[tuple[str, str]]] | None = None,
 ) -> Flask:
     resolved_settings = settings or load_settings(env_file=env_file)
     validation = validate_settings(resolved_settings)
@@ -54,6 +58,9 @@ def create_app(
         smtp_sender=smtp_sender,
         llm_provider_call=llm_provider_call,
         llm_cli_runner=llm_cli_runner,
+        archive_ai_provider_call=archive_ai_provider_call,
+        archive_ai_cli_runner=archive_ai_cli_runner,
+        archive_ai_cli_resolver=archive_ai_cli_resolver,
     )
 
     SecurityMiddleware().init_app(app)

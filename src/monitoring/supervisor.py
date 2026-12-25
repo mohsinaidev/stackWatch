@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import os
 import threading
 from collections.abc import Callable
@@ -18,6 +19,7 @@ from src.core.redactor import to_utc_iso, utc_now
 from src.monitoring.rules import RuleEngine
 from src.notifications.services.email_report import DailyReportService
 from src.notifications.services.notification import PushDeliveryService
+from src.storage.archive import RetentionArchiveService
 from src.storage.db import Database
 
 
@@ -70,6 +72,7 @@ class MonitoringSupervisor:
         push: PushDeliveryService,
         reports: DailyReportService,
         agent: AgenticInvestigator,
+        archives: RetentionArchiveService | None = None,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self.db = db
@@ -80,6 +83,7 @@ class MonitoringSupervisor:
         self.push = push
         self.reports = reports
         self.agent = agent
+        self.archives = archives
         self.clock = clock
 
         self.lock = ProcessLock(settings.state_directory / "supervisor.lock")
@@ -122,6 +126,12 @@ class MonitoringSupervisor:
         self._record_heartbeat("running", "Cycle started.")
 
         touched_incident_ids: list[int] = []
+        storage_pressure = (
+            self.archives.is_storage_pressure_active()
+            if self.archives is not None and self.settings.archive_enabled
+            else False
+        )
+        summary["storage_pressure"] = storage_pressure
 
         for environment_name, environment in self.settings.environments.items():
             if not environment.enabled:
@@ -146,71 +156,136 @@ class MonitoringSupervisor:
 
             if environment.ssh_host_alias or environment.transport == "local":
                 try:
-                    events_result = self.docker_logs.collect_docker_events(environment)
-                    events_succeeded = bool(events_result.get("ok", False))
+                    events_result = self.docker_logs.collect_docker_events(
+                        environment, persist_events=not storage_pressure
+                    )
+                    events_succeeded = (
+                        bool(events_result.get("ok", False))
+                        and bool(events_result.get("caught_up", True))
+                        and bool(events_result.get("recorder_active", True))
+                    )
                     self.rules.evaluate_monitor_health(
                         environment=environment.name,
                         component="docker_events",
                         ok=events_succeeded,
                         error_detail=str(events_result.get("error", "")),
                     )
+                    for gap in events_result.get("history_gaps", []):
+                        fingerprint = hashlib.sha256(repr(sorted(gap.items())).encode()).hexdigest()[:24]
+                        self.rules.upsert_incident(
+                            environment=environment.name,
+                            service="docker",
+                            category="monitor_health",
+                            severity="warning",
+                            fingerprint=f"docker_history_gap:{fingerprint}",
+                            title="Docker event history has a gap",
+                            description="Some container lifecycle events could not be verified. Check the event recorder.",
+                            evidence=gap,
+                            source_refs=[f"docker_journal:{environment.name}"],
+                        )
+                    for deployment in events_result.get("deployments", []):
+                        self.rules.evaluate_deployment_change(
+                            environment=environment.name,
+                            service=deployment["service"],
+                            container_id=deployment["container_id"],
+                            image_ref=deployment["image_ref"],
+                            reason="journal_container_replaced",
+                        )
                     for event in events_result.get("events", []):
-                        action = str(event.get("action", "")).lower()
-                        service_name = str(event.get("service", ""))
-                        new_container_id = str(event.get("container_id", ""))
-                        if action == "start" and service_name and new_container_id:
-                            cursor = self.db.fetch_one(
-                                "SELECT container_id FROM collection_cursors WHERE source_key = ?",
-                                (f"logs:{environment.name}:{service_name}",),
-                            )
-                            previous_container_id = str(cursor["container_id"] or "") if cursor else ""
-                            if previous_container_id and previous_container_id != new_container_id:
-                                image_ref = str(event.get("image_ref", ""))
-                                self.docker_logs.record_deployment(
-                                    environment=environment.name,
-                                    service=service_name,
-                                    image_tag=image_ref or None,
-                                    outcome="container_replaced",
-                                    evidence={
-                                        "previous_container_id": previous_container_id,
-                                        "container_id": new_container_id,
-                                    },
-                                )
-                                self.rules.evaluate_deployment_change(
-                                    environment=environment.name,
-                                    service=service_name,
-                                    container_id=new_container_id,
-                                    image_ref=image_ref,
-                                    reason="container_replaced",
-                                )
                         incident = self.rules.evaluate_docker_event(event)
                         if incident and incident.get("status") == "open":
                             touched_incident_ids.append(int(incident["id"]))
                     environment_output["docker_events_ok"] = events_succeeded
 
+                    snapshot = self.docker_logs.collect_container_state(environment)
+                    self.rules.evaluate_monitor_health(
+                        environment=environment.name,
+                        component="container_state",
+                        ok=bool(snapshot["ok"]),
+                        error_detail=str(snapshot.get("error", "")),
+                    )
+                    environment_output["container_state_ok"] = bool(snapshot["ok"])
+
+                    self.rules.evaluate_monitor_health(
+                        environment=environment.name,
+                        component="raw_log_storage",
+                        ok=not storage_pressure,
+                        error_detail=(
+                            f"Database size reached MAX_STATE_BYTES ({self.settings.max_state_bytes}); "
+                            "raw log persistence paused while alerts continue."
+                            if storage_pressure
+                            else ""
+                        ),
+                    )
                     for service in environment.services:
-                        logs_result = self.docker_logs.collect_service_logs(environment, service)
-                        logs_succeeded = bool(logs_result.get("ok", False))
-                        self.rules.evaluate_monitor_health(
-                            environment=environment.name,
-                            component=f"logs:{service}",
-                            ok=logs_succeeded,
-                            error_detail="" if logs_succeeded else "log_collection_failed",
+                        container = snapshot["containers"].get(service, {})
+                        container_id = str(container.get("container_id", ""))
+                        identity_key = (
+                            f"lifecycle:{environment.name}:{service}"
+                            if environment.event_journal_path
+                            else f"logs:{environment.name}:{service}"
                         )
-                        if logs_result.get("container_replaced"):
+                        cursor = self.db.fetch_one(
+                            "SELECT container_id FROM collection_cursors WHERE source_key = ?",
+                            (identity_key,),
+                        )
+                        previous_id = str(cursor["container_id"] or "") if cursor else ""
+                        if (
+                            environment.event_journal_path
+                            and not previous_id
+                            and container_id
+                            and events_succeeded
+                        ):
+                            # Seed the initial identity once. Later journal starts own the timeline;
+                            # snapshots must not jump ahead of replay and hide intermediate replacements.
+                            self.docker_logs._upsert_cursor(
+                                source_key=identity_key,
+                                environment=environment.name,
+                                service=service,
+                                cursor_value=to_utc_iso(self.clock()),
+                                container_id=container_id,
+                                updated_at=to_utc_iso(self.clock()),
+                                gap_detected=False,
+                                gap_reason=None,
+                            )
+                        if (
+                            not environment.event_journal_path
+                            and container_id
+                            and previous_id
+                            and container_id != previous_id
+                        ):
+                            image_ref = str(container.get("image_ref", ""))
                             self.docker_logs.record_deployment(
                                 environment=environment.name,
                                 service=service,
+                                image_tag=image_ref or None,
                                 outcome="container_replaced",
-                                evidence={"source": "compose_logs"},
+                                evidence={"previous_container_id": previous_id, "container_id": container_id},
                             )
                             self.rules.evaluate_deployment_change(
                                 environment=environment.name,
                                 service=service,
-                                container_id="",
-                                image_ref="",
-                                reason="container_replaced_during_log_collection",
+                                container_id=container_id,
+                                image_ref=image_ref,
+                                reason="container_replaced",
                             )
+                        logs_result = self.docker_logs.collect_service_logs(
+                            environment,
+                            service,
+                            container_id=container_id or None,
+                            persist_events=not storage_pressure,
+                        )
+                        logs_succeeded = bool(logs_result.get("ok", False)) and bool(
+                            logs_result.get("caught_up", False)
+                        )
+                        self.rules.evaluate_monitor_health(
+                            environment=environment.name,
+                            component=f"logs:{service}",
+                            ok=logs_succeeded,
+                            error_detail=""
+                            if logs_succeeded
+                            else str(logs_result.get("gap_reason") or "log_collection_failed"),
+                        )
                         if logs_result.get("events"):
                             for incident in self.rules.evaluate_log_batch(
                                 environment.name, service, logs_result["events"]
@@ -267,7 +342,14 @@ class MonitoringSupervisor:
                     self.agent.investigate_incident(incident_id)
 
         self._maybe_run_daily_report(now)
-        self.db.prune_retention(self.settings.retention_days, now=now)
+        if self.archives is not None and self.settings.archive_enabled:
+            archive_summary = self.archives.run_retention_cycle(now=now)
+            summary["archives"] = archive_summary
+            if archive_summary.get("notifications_enqueued"):
+                with contextlib.suppress(Exception):
+                    self.push.process_pending_outbox()
+        else:
+            self.db.prune_retention(self.settings.retention_days, now=now)
         self._record_heartbeat("idle", "Collection cycle completed.", success=True)
         return summary
 

@@ -15,6 +15,7 @@ SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,255}$")
 TIME_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 LOCAL_AGENT_PROVIDERS = frozenset({"auto", "antigravity", "agy", "codex"})
+ARCHIVE_AI_PROVIDERS = frozenset({"antigravity", "agy", "codex"})
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 NOTIFICATION_CATEGORIES = (
@@ -47,6 +48,19 @@ def _parse_csv(value: str | None) -> list[str]:
     if not value:
         return []
     return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _normalize_archive_ai_providers(raw_values: list[str]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for raw in raw_values:
+        token = raw.strip().lower()
+        if not token:
+            continue
+        if token == "agy":
+            token = "antigravity"
+        if token not in normalized:
+            normalized.append(token)
+    return tuple(normalized)
 
 
 def load_dotenv_file(path: Path) -> dict[str, str]:
@@ -103,6 +117,8 @@ class EnvironmentTarget:
     ssh_known_hosts_file: str = ""
     transport: str = "ssh"
     docker_context: str = "default"
+    event_journal_path: str = ""
+    event_journal_reader: str = "/usr/local/libexec/stackwatch-event-journal.py"
 
 
 @dataclass(frozen=True)
@@ -187,6 +203,15 @@ class Settings:
     llm_timeout_seconds: int
     rule_memory_percent_threshold: int = 90
 
+    # Tiered retention & permanent archive settings
+    archive_enabled: bool = True
+    archive_ai_enabled: bool = False
+    archive_ai_fallback_order: tuple[str, ...] = ("codex", "antigravity")
+    archive_ai_retry_interval_seconds: int = 21600
+    archive_ai_max_retries: int = 4
+    archive_grace_hours: int = 24
+    enrollment_auto_close: bool = False
+
     def is_trusted_host(self, host_header: str) -> bool:
         if "*" in self.trusted_hosts:
             return True
@@ -260,11 +285,26 @@ def load_settings(
             ssh_known_hosts_file=get(f"{prefix}_SSH_KNOWN_HOSTS_FILE"),
             transport=get(f"{prefix}_TRANSPORT", "local" if name == "local" else "ssh"),
             docker_context=get(f"{prefix}_DOCKER_CONTEXT", "default"),
+            event_journal_path=get(f"{prefix}_EVENT_JOURNAL_PATH"),
+            event_journal_reader=get(
+                f"{prefix}_EVENT_JOURNAL_READER", "/usr/local/libexec/stackwatch-event-journal.py"
+            ),
         )
 
     subscription_ttl_raw = get("DEVICE_SUBSCRIPTION_TTL_SECONDS", "")
     subscription_ttl_seconds = (
         _parse_int(subscription_ttl_raw, 0, minimum_value=60) if subscription_ttl_raw else None
+    )
+    llm_enabled = _parse_bool(get("LLM_ENABLED", "false"))
+    archive_ai_enabled_raw = get("ARCHIVE_AI_ENABLED", "")
+    archive_ai_enabled = (
+        _parse_bool(archive_ai_enabled_raw, default=False) if archive_ai_enabled_raw else llm_enabled
+    )
+    archive_ai_order_raw = _parse_csv(get("ARCHIVE_AI_FALLBACK_ORDER", "codex,antigravity"))
+    archive_ai_fallback_order = (
+        _normalize_archive_ai_providers(archive_ai_order_raw)
+        if archive_ai_order_raw
+        else ("codex", "antigravity")
     )
 
     return Settings(
@@ -282,7 +322,7 @@ def load_settings(
         public_ca_cert_file=get("PUBLIC_CA_CERT_FILE", ""),
         state_directory=state_directory,
         sqlite_path=sqlite_path,
-        retention_days=_parse_int(get("RETENTION_DAYS"), 30, minimum_value=1),
+        retention_days=_parse_int(get("RETENTION_DAYS"), 3, minimum_value=1),
         max_state_bytes=_parse_int(get("MAX_STATE_BYTES"), 268435456, minimum_value=1048576),
         environments={
             "local": build_environment("LOCAL", "local"),
@@ -304,7 +344,8 @@ def load_settings(
         rule_cooldown_seconds=_parse_int(get("RULE_COOLDOWN_SECONDS"), 600, minimum_value=30),
         rule_suppressions=tuple(_parse_csv(get("RULE_SUPPRESSIONS", ""))),
         device_subscription_ttl_seconds=subscription_ttl_seconds,
-        max_devices=_parse_int(get("MAX_DEVICES"), 10, minimum_value=1),
+        max_devices=_parse_int(get("MAX_DEVICES"), 1, minimum_value=1),
+        enrollment_auto_close=_parse_bool(get("ENROLLMENT_AUTO_CLOSE", "false")),
         fcm_enabled=_parse_bool(get("FCM_ENABLED", "false")),
         firebase_project_id=get("FIREBASE_PROJECT_ID"),
         firebase_web_api_key=get("FIREBASE_WEB_API_KEY"),
@@ -323,7 +364,7 @@ def load_settings(
         report_to=get("REPORT_TO"),
         report_timezone=get("REPORT_TIMEZONE", "Asia/Karachi"),
         report_send_time=get("REPORT_SEND_TIME", "08:00"),
-        llm_enabled=_parse_bool(get("LLM_ENABLED", "false")),
+        llm_enabled=llm_enabled,
         llm_provider=get("LLM_PROVIDER", "auto").lower(),
         llm_model=get("LLM_MODEL", ""),
         llm_cli_bin=get("LLM_CLI_BIN", ""),
@@ -334,6 +375,14 @@ def load_settings(
         llm_max_calls_per_incident=_parse_int(get("LLM_MAX_CALLS_PER_INCIDENT"), 1, minimum_value=1),
         llm_max_calls_per_day=_parse_int(get("LLM_MAX_CALLS_PER_DAY"), 20, minimum_value=1),
         llm_timeout_seconds=_parse_int(get("LLM_TIMEOUT_SECONDS"), 45, minimum_value=3),
+        archive_enabled=_parse_bool(get("ARCHIVE_ENABLED", "true"), default=True),
+        archive_ai_enabled=archive_ai_enabled,
+        archive_ai_fallback_order=archive_ai_fallback_order,
+        archive_ai_retry_interval_seconds=_parse_int(
+            get("ARCHIVE_AI_RETRY_INTERVAL_SECONDS"), 21600, minimum_value=60
+        ),
+        archive_ai_max_retries=_parse_int(get("ARCHIVE_AI_MAX_RETRIES"), 4, minimum_value=1),
+        archive_grace_hours=_parse_int(get("ARCHIVE_GRACE_HOURS"), 24, minimum_value=1),
     )
 
 
@@ -404,6 +453,23 @@ def validate_settings(settings: Settings, require_tls_files: bool = False) -> Va
             )
         if environment.compose_project and not SAFE_ALIAS_RE.match(environment.compose_project):
             report.errors.append(f"{environment_name.upper()}_COMPOSE_PROJECT contains unsafe characters.")
+        if environment.event_journal_path:
+            if settings.max_log_bytes_per_batch > 1048576:
+                report.errors.append("Event journal export requires MAX_LOG_BYTES_PER_BATCH <= 1048576.")
+            if environment.transport == "ssh" and not environment.ssh_host_alias:
+                report.errors.append(
+                    f"{environment_name.upper()}_SSH_HOST_ALIAS is required for event journal reads."
+                )
+            if not SAFE_PATH_RE.fullmatch(environment.event_journal_path) or not SAFE_PATH_RE.fullmatch(
+                environment.event_journal_reader
+            ):
+                report.errors.append(
+                    f"{environment_name.upper()}_EVENT_JOURNAL_PATH and EVENT_JOURNAL_READER must be absolute safe paths."
+                )
+            if not environment.compose_project:
+                report.errors.append(
+                    f"{environment_name.upper()}_COMPOSE_PROJECT is required for event journal reads."
+                )
         for service in environment.services:
             if not SAFE_SERVICE_RE.match(service):
                 report.errors.append(
@@ -481,5 +547,14 @@ def validate_settings(settings: Settings, require_tls_files: bool = False) -> Va
                 report.errors.append(f"LLM_ENABLED=true but missing required settings: {', '.join(missing)}")
     else:
         report.warnings.append("Optional local AI investigation is disabled (LLM_ENABLED=false).")
+
+    invalid_archive_providers = [
+        provider for provider in settings.archive_ai_fallback_order if provider not in ARCHIVE_AI_PROVIDERS
+    ]
+    if invalid_archive_providers:
+        report.errors.append(
+            "ARCHIVE_AI_FALLBACK_ORDER contains unsupported provider(s): "
+            + ", ".join(invalid_archive_providers)
+        )
 
     return report

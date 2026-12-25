@@ -2,6 +2,7 @@
 (function () {
   const banner = document.getElementById("pushStatusBanner");
   let messaging;
+  let enrollmentComplete = false;
 
   function showStatus(message) {
     if (!banner) return;
@@ -95,6 +96,7 @@
   const enableNotificationsButton = document.getElementById("turnOnNotificationsBtn");
   if (enableNotificationsButton) {
     enableNotificationsButton.addEventListener("click", async () => {
+      if (enrollmentComplete || enableNotificationsButton.disabled) return;
       const support = detectPushSupport();
       if (!support.ok) {
         showStatus(support.reason);
@@ -129,12 +131,21 @@
         if (!response.ok) {
           showStatus(`Device registration failed: ${data.error || response.status}`);
         } else {
-          showStatus("Server notifications enabled for this device.");
+          if (data.enrollment_closed) {
+            enrollmentComplete = true;
+            document.querySelectorAll("button, input, select, textarea").forEach((control) => {
+              control.disabled = true;
+            });
+            enableNotificationsButton.dataset.csrf = "";
+            showStatus("Notifications enabled. You are signed out and Wi-Fi dashboard access is closed. You can disconnect from Wi-Fi; alerts continue while your phone and the monitoring laptop have internet access.");
+          } else {
+            showStatus("Server notifications enabled for this device.");
+          }
         }
       } catch (error) {
         showStatus(String(error.message || error));
       } finally {
-        enableNotificationsButton.disabled = false;
+        enableNotificationsButton.disabled = enrollmentComplete;
       }
     });
   }

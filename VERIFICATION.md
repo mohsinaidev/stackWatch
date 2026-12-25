@@ -19,7 +19,7 @@ Last run on 2026-12-25 against the current working tree. The tests use injected 
 | Isolated RAM & cgroup v2 cap benchmark | `make benchmark-ram` | Steady state ~43–47 MiB PSS; 30-day DB + 24h report peak 54.59 MiB; 4x concurrent `scrypt` floor 112 MiB (96 MiB OOM-kills, 112 MiB+ passes); 60 s soak delta -0.61 MiB ([docs/ram-sizing.md](docs/ram-sizing.md)) |
 | Colima RAM-bounded container runtime | `scripts/colima_env.sh up` (`colima-stackwatch`: 1 CPU, 1 GiB VM, `256m` zero-swap container cap) | `/healthz` 200 OK, `scrypt` login + CSRF + heartbeats API verified, non-root `stackwatch` user, `OpenSSH_10.0p2` staged `0700`/`0600`, live usage `50.95–51.06 MiB / 256 MiB` |
 
-Coverage is a statement count, not proof that every path is right. Two features with tests do not run in production yet: deployment detection (the test seeds a container ID that the supervisor never stores) and the local network check (the test injects a `local_net_check` that `create_app()` does not pass by default).
+Coverage is a statement count, not proof that every path is right. The original deployment-detection gap is now wired through Compose container snapshots; recovery regressions live in `tests/test_log_recovery.py`. The local network check still depends on test injection and is not passed by `create_app()` by default. Stable monitor Wi-Fi is an explicit operational assumption; see [network and log catch-up](docs/operations.md#network-assumptions-and-log-catch-up). The automated-check totals above describe their recorded run, not a fresh run of every check after subsequent changes.
 
 ## What the tests cover
 
@@ -67,3 +67,42 @@ These need real devices, credentials, and hosts, and have to be done in your own
 - [ ] Confirm the SSH key connects non-interactively (`StrictHostKeyChecking=yes`, `BatchMode=yes`) and can run the Docker read commands on each target.
 - [ ] If `EMAIL_ENABLED=true`, confirm the daily HTML and plain-text digest arrives and renders.
 - [ ] If `LLM_ENABLED=true`, confirm triage runs with the installed `agy` or `codex` binary.
+
+
+## Durable history follow-up — 25 December 2026
+
+- 128 focused Python regressions passed across journal capture/replay, log recovery,
+  notification rules, SSH command construction, retention and affected supervisor
+  and configuration paths. This was not a full-suite or live remote-host run.
+- Ruff lint and formatting checks passed for the changed Python files; mypy passed
+  for 113 source files. The substituted systemd service template passed
+  `systemd-analyze verify`; it was not installed as a service.
+- A standalone fake-Docker subprocess test verified independent recording, bounded
+  malformed-line handling, a second-writer lock and graceful shutdown. Simulated
+  replay recovered 600 events and preserved intermediate A → B → C replacements.
+- Native local recording was enabled against the existing local Docker project.
+  stackWatch imported actual lifecycle records, the recorder reported active,
+  and the backend health observation returned HTTP 200. No application lifecycle
+  change was triggered to obtain that evidence.
+- No stage/production operation occurred. Remote installation/activation and
+  reboot autostart remain operator steps, documented in `docs/event-history.md`.
+
+## SMTP acceptance tracking — 25 December 2026
+
+- 30 focused Python tests passed across SMTP/report delivery, authenticated API
+  behavior, the affected supervisor, SQLite retention/rollback, and report rendering.
+  SMTP protocol tests use fake sockets with the real `smtplib` send flow; no test
+  email was submitted to an external provider.
+- Verified final DATA 250 tracking, SSL and STARTTLS paths, Message-ID/Date
+  headers, partial/all recipient rejection, explicit DATA rejection, disconnects
+  during DATA, and failed QUIT after acceptance. Uncertain sends remain unknown.
+- Existing-schema upgrades preserve old attempts with null code/reference fields;
+  pending attempts are saved before sending and completion updates are atomic.
+  API details expose the latest 20 attempts without claiming inbox delivery.
+- Ruff lint/format checks passed for the ten changed Python files; mypy passed
+  for 114 source files; `git diff --check` passed. This was not a full-suite run.
+- Verified a local SQLite backup and restarted only native local stackWatch.
+  The new columns are present, health returned HTTP 200, and the old accepted
+  report remains without invented protocol evidence. No stage/production target
+  was enabled or accessed. Inbox receipt and provider delivery/bounce feedback
+  remain unverified and are documented in `docs/operations.md`.

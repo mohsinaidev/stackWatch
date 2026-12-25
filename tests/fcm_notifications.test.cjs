@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../static/js/fcm.js"), "utf8");
 
-function browser({ permission = "granted", workerFails = false } = {}) {
+function browser({ permission = "granted", workerFails = false, enrollmentClosed = false } = {}) {
   const shown = [];
   const handlers = [];
   const clicks = {};
@@ -46,11 +46,14 @@ function browser({ permission = "granted", workerFails = false } = {}) {
         getRegistration: async () => registration
       }
     },
-    document: { getElementById: (id) => elements[id] || null },
+    document: {
+      getElementById: (id) => elements[id] || null,
+      querySelectorAll: () => [elements.turnOnNotificationsBtn]
+    },
     firebase: { apps: [{}], messaging: () => messaging },
     fetch: async (url, options) => {
       posts.push({ url, options });
-      return { ok: true, json: async () => ({}) };
+      return { ok: true, json: async () => ({ enrollment_closed: enrollmentClosed }) };
     }
   };
   context.window = context;
@@ -90,6 +93,18 @@ test("loading a page never requests notification permission", () => {
   assert.equal(page.handlers.length, 0);
   assert.equal(page.permissionRequests(), 0);
   assert.equal(page.posts.length, 0);
+});
+
+test("closed enrollment signs out the page and preserves foreground push", async () => {
+  const page = browser({ enrollmentClosed: true });
+  await page.clicks.click();
+  assert.equal(page.elements.turnOnNotificationsBtn.disabled, true);
+  assert.equal(page.elements.turnOnNotificationsBtn.dataset.csrf, "");
+  assert.match(page.elements.pushStatusBanner.textContent, /signed out/);
+  await page.clicks.click();
+  assert.equal(page.posts.length, 1);
+  await page.handlers[0]({ data: { title: "Still receiving alerts" } });
+  assert.equal(page.shown.length, 1);
 });
 
 test("failed worker registration never reports successful device enrollment", async () => {
