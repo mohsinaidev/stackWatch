@@ -1,48 +1,48 @@
 # Architecture
 
-stackWatch runs on one host as a small Python service. Its main goal is cutting outage detection time by watching local Docker Compose projects or remote servers over read-only OpenSSH, storing state in one SQLite file, and sending redacted crash and outage alerts to your phone through Firebase Cloud Messaging (FCM) along with optional daily SMTP summaries. Keeping everything in one process avoids the memory, agents, and upkeep of full observability tools like Grafana, Prometheus, or Datadog when you mainly need fast outage alerts on mobile.
+stackWatch is a small Python service that runs on one host. It watches local Docker Compose projects, or remote servers through read-only commands over OpenSSH, keeps its state in one SQLite database, and sends redacted alerts to registered devices through Firebase Cloud Messaging (FCM). An optional daily summary goes out over SMTP. Everything runs in one Gunicorn worker so a single owner can get mobile outage alerts without operating a separate metrics stack.
 
 ## Package layout
 
-Each part of the app lives in its own package under `src/stackwatch/`:
+Code lives under `src/stackwatch/`:
 
 | Package / module | What it does |
 | --- | --- |
-| `stackwatch.cli` | Local operator CLI (`hash-password`, `validate-config`) with zero external network calls |
-| `stackwatch.wsgi` | Production Gunicorn entrypoint (`get_app()`) |
-| `stackwatch.core.config` | `.env` loading, typed `Settings`, safe identifier regexes, trusted host/origin checks, and fail-closed `validate_settings()` |
-| `stackwatch.core.auth` | Stateless single-owner auth (`scrypt` password checks, HMAC-SHA256 cookies, login throttling, CSRF checks) |
-| `stackwatch.core.redactor` | ANSI color-code stripping, secret scrubbing, payload truncation, HTML escaping, and UTC ISO-8601 helpers |
-| `stackwatch.storage.db` | SQLite WAL wrapper, `BEGIN IMMEDIATE` transactions, schema setup, and old-row pruning |
-| `stackwatch.collectors.ssh` | Seven reviewed read-only command templates run via `subprocess.Popen(..., shell=False)` over SSH or local Docker |
-| `stackwatch.collectors.availability` | Independent HTTP health probes and gap-aware uptime math |
-| `stackwatch.collectors.docker_logs` | Cursor-based Docker event snapshots, incremental Compose log tailing, disk/memory parsing, and deployment tracking |
-| `stackwatch.monitoring.rules` | Deterministic 7-category `RuleEngine`, incident grouping, cooldowns, recovery resolution, and outbox queueing |
-| `stackwatch.monitoring.supervisor` | OS-level `flock` singleton guard (`ProcessLock`) and bounded background polling loop (`MonitoringSupervisor`) |
-| `stackwatch.notifications.devices` | Authenticated device token registry, environment/category scopes, expiry, and revocation |
-| `stackwatch.notifications.fcm` | FCM HTTP v1 sender (`google-auth`) and durable outbox retry loop with exponential backoff |
-| `stackwatch.notifications.email_report` | Idempotent daily HTML and plain-text email report builder and SMTP attempt tracker |
-| `stackwatch.ai.investigator` | Post-push bounded read-only triage via local `agy` (Antigravity) or `codex` CLIs |
-| `stackwatch.web.app` | Minimal Flask UI (sign-in, bell notification opt-in, CA download) and device subscription JSON API |
+| `stackwatch.cli` | Operator CLI (`hash-password`, `validate-config`); makes no network calls |
+| `stackwatch.wsgi` | Gunicorn entry point (`get_app()`), which loads `./.env` |
+| `stackwatch.core.config` | `.env` loading, typed `Settings`, identifier regexes, trusted host and origin checks, and `validate_settings()` |
+| `stackwatch.core.auth` | Single-owner auth: `scrypt` password check, HMAC-SHA256 cookies, login throttling, CSRF |
+| `stackwatch.core.redactor` | ANSI stripping, pattern-based secret scrubbing, truncation, HTML escaping, UTC ISO-8601 helpers |
+| `stackwatch.storage.db` | SQLite wrapper (WAL, `BEGIN IMMEDIATE`), schema setup, and retention pruning |
+| `stackwatch.collectors.ssh` | Builds and runs the seven read-only command templates over SSH or the local Docker CLI |
+| `stackwatch.collectors.availability` | HTTP health probes and uptime math that accounts for gaps |
+| `stackwatch.collectors.docker_logs` | Docker event snapshots with cursors, incremental Compose log reads, disk and memory parsing, deployment tracking |
+| `stackwatch.monitoring.rules` | `RuleEngine`: maps signals to incidents, groups repeats, applies cooldowns, resolves, and queues outbox rows |
+| `stackwatch.monitoring.supervisor` | `ProcessLock` (`flock`) and the background polling loop (`MonitoringSupervisor`) |
+| `stackwatch.notifications.devices` | Device token registry with environment and category scopes, expiry, and revocation |
+| `stackwatch.notifications.fcm` | FCM HTTP v1 sender (`google-auth`) and the outbox retry loop |
+| `stackwatch.notifications.email_report` | Daily HTML and plain-text report, built once per day, and SMTP attempt tracking |
+| `stackwatch.ai.investigator` | Optional triage through a local `agy` or `codex` CLI, run after pushes |
+| `stackwatch.web.app` | Flask UI (sign-in, bell opt-in, CA download) and the device JSON API |
 
 ## Process and concurrency model
 
-Gunicorn runs one `gthread` worker (`workers = 1`, `threads = 4`, `timeout = 60`, `graceful_timeout = 20`) defined in `gunicorn.conf.py`.
+`gunicorn.conf.py` sets one `gthread` worker: `workers = 1`, `threads = 4`, `timeout = 60`, `graceful_timeout = 20`.
 
-1. Flask builds the app inside `create_app()` and keeps service instances in `app.extensions["stackwatch"]`.
-2. Gunicorn calls `post_worker_init(worker)`, which starts `supervisor.start()`.
-3. `ProcessLock.acquire()` opens `state/supervisor.lock` (`0600`), takes a non-blocking exclusive advisory lock (`fcntl.flock(..., LOCK_EX | LOCK_NB)`), writes the worker PID, and calls fsync. If a second instance starts, it fails right away with `LockAcquisitionError` so two workers never double-poll or send duplicate alerts.
-4. A background daemon thread (`stackwatch-supervisor`) runs `run_once()` every `min(HTTP_CHECK_INTERVAL_SECONDS, LOG_CHECK_INTERVAL_SECONDS)` seconds, with a 5-second floor. Inside the process, a non-blocking `threading.Lock` (`_cycle_lock`) skips any overlapping manual or scheduled run.
-5. On shutdown, Gunicorn calls `worker_exit(server, worker)`, which sets `_stop_event`, waits up to 5 seconds for the supervisor thread to finish, records a `stopped` heartbeat, and releases `supervisor.lock`. If the process crashes hard, the OS kernel releases the `flock` lock automatically.
+1. `create_app()` builds the Flask app and keeps the service objects in `app.extensions["stackwatch"]`.
+2. Gunicorn's `post_worker_init(worker)` hook calls `supervisor.start()`.
+3. `ProcessLock.acquire()` opens `state/supervisor.lock` (`0600`), takes `fcntl.flock(..., LOCK_EX | LOCK_NB)`, writes the PID, and fsyncs. A second supervisor using the same state directory on the same host fails at once with `LockAcquisitionError`. The lock does not coordinate across hosts or across different state directories.
+4. A daemon thread named `stackwatch-supervisor` calls `run_once()`, then waits `min(HTTP_CHECK_INTERVAL_SECONDS, LOG_CHECK_INTERVAL_SECONDS)` seconds before the next call. Both settings have a minimum of 10, and the wait starts after the cycle ends, so the real period is cycle time plus the wait. A non-blocking `threading.Lock` (`_cycle_lock`) stops re-entrant calls to `run_once()`.
+5. On shutdown, `worker_exit(server, worker)` sets `_stop_event`, waits up to 5 seconds for the thread, records a `stopped` heartbeat, and releases the lock, even if the thread is still inside a long SSH or AI call. If the process dies, the kernel drops the `flock` lock.
 
-## Monitoring cycle data flow
+## Monitoring cycle
 
 ```mermaid
 flowchart LR
     Sup["MonitoringSupervisor\n(single flock worker)"]
     Avail["AvailabilityCollector\n(HTTP probe)"]
     Docker["DockerAndLogCollector\n(SSH or local Docker)"]
-    Rules["RuleEngine\n(7 categories + dedup)"]
+    Rules["RuleEngine\n(grouping + cooldowns)"]
     Redactor["Redactor\n(ANSI strip + secret scrub)"]
     DB[("SQLite WAL\nstate/stackwatch.sqlite3")]
     Push["PushDeliveryService\n(FCM HTTP v1)"]
@@ -56,96 +56,104 @@ flowchart LR
     Rules --> DB
     DB --> Push
     Sup --> Push
-    Push -. "after urgent pushes" .-> AI
+    Push -. "after this cycle's pushes" .-> AI
     AI --> DB
     Sup --> Report
     Report --> DB
 ```
 
-Each `_run_cycle()` call runs these steps in order:
+Each `_run_cycle()` does the following, environment by environment:
 
-1. Probe each enabled environment's `HEALTH_URL` independently of SSH and save the result in `availability_observations`.
-2. For each environment with `SSH_HOST_ALIAS` or `transport = local`, run `docker_events_snapshot`, incremental `compose_logs` for each configured service, and `host_resources` (`df -P /`, `free -m`, `docker stats`). Open a `monitor_health` incident if any collector step fails, and auto-resolve it when the step succeeds again.
-3. Run the collected events through `RuleEngine`, writing incidents, timeline entries, and pending `outbox_notifications` rows in one `BEGIN IMMEDIATE` transaction.
-4. Send pending and retry-eligible rows from `outbox_notifications` via `PushDeliveryService.process_pending_outbox()` before running any AI triage, so slow local CLI inference never holds up mobile alerts.
-5. If `LLM_ENABLED=true` and open incidents came out of the cycle, run bounded read-only triage for each distinct incident ID within per-incident and daily caps.
-6. Check whether local wall-clock time in `REPORT_TIMEZONE` has passed `REPORT_SEND_TIME`. If so, generate yesterday's idempotent daily report and send it over SMTP when `EMAIL_ENABLED=true`.
-7. Delete expired rows older than `RETENTION_DAYS` and update `worker_heartbeats`.
+1. Probe the environment's `HEALTH_URL` (independently of SSH), store the result in `availability_observations`, and evaluate the availability rule.
+2. If the environment has `SSH_HOST_ALIAS` or `transport = local`, run `docker_events_snapshot`, `compose_logs` for each configured service, and `host_resources`, and evaluate the matching rules as each result comes in. A failed step opens a `monitor_health` incident, which resolves when the step succeeds again.
+3. Each incident upsert or resolve writes the incident, its timeline row, and any outbox row in its own `BEGIN IMMEDIATE` transaction.
 
-## Persistence model
+After all environments:
 
-`Database` opens SQLite with `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 5000`, and `0600` file permissions. Every write uses `BEGIN IMMEDIATE` so Flask request threads and the supervisor thread wait cleanly in line without mid-transaction deadlocks.
+4. `PushDeliveryService.process_pending_outbox()` sends up to 20 pending or retry-due outbox rows. This happens before AI triage, so the current cycle's alerts never wait on it.
+5. If `LLM_ENABLED=true`, triage runs for each open incident touched in this cycle, within per-incident and daily limits. It runs on the supervisor thread, one incident at a time, for up to `LLM_TIMEOUT_SECONDS` (45 by default) each, so a slow CLI delays the next cycle.
+6. If the local time in `REPORT_TIMEZONE` is past `REPORT_SEND_TIME`, build yesterday's report (once per day) and send it when `EMAIL_ENABLED=true`.
+7. Prune rows older than `RETENTION_DAYS` and update `worker_heartbeats`.
 
-SQLite holds zero user or session tables. Login credentials and session validation come only from `.env` and signed cookies.
+## Persistence
 
-| Table | Purpose | Retention behavior |
+`Database` opens SQLite with `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and `PRAGMA busy_timeout = 5000`, and chmods the main database file to `0600`. The `-wal` and `-shm` files follow the process umask, so run with a umask such as `077` (the sample systemd unit does). Writes use `BEGIN IMMEDIATE`, which avoids lock-upgrade deadlocks between Flask request threads and the supervisor. A writer that cannot get the lock within 5 seconds fails with "database is locked".
+
+There are no user or session tables. Login checks use `.env` and the signed cookie only.
+
+| Table | Purpose | Retention |
 | --- | --- | --- |
-| `devices` | Registered FCM device tokens (SHA-256 hash + token value), environment/category scopes, and status (`active`, `revoked`, `invalid_token`) | Kept until revoked or replaced |
-| `collection_cursors` | Last collected timestamp, container ID, and gap flags per source key (`docker_events:<env>`, `logs:<env>:<service>`) | Updated in place |
-| `availability_observations` | Raw HTTP probe status, HTTP code, latency, error class, and `local_network_ok` | Pruned after `RETENTION_DAYS` |
-| `maintenance_windows` | Planned maintenance spans excluded from unplanned downtime math | Kept |
-| `docker_events` | Redacted Docker container lifecycle events (action, exit code, OOM flag, image) | Pruned after `RETENTION_DAYS` |
-| `normalized_events` | Redacted, deduplicated log lines keyed by SHA-256 of `(env, service, timestamp, message)` | Pruned after `RETENTION_DAYS` |
-| `incidents` | Grouped open, acknowledged, and resolved incidents with fingerprint, count, severity, and JSON evidence | Resolved rows pruned after `RETENTION_DAYS`; active incidents kept |
-| `incident_timeline` | Append-only audit trail (`opened`, `grouped_occurrence`, `escalated`, `resolved`) linked to `incidents` | Cascades on incident delete |
-| `deployments` | Observed container replacements with image ref and explicit `operator_confidence` (`unknown` when unverified) | Kept |
-| `outbox_notifications` | Durable push queue deduplicated by `dedup_key`, tracking attempts and backoff schedule | Kept |
-| `delivery_attempts` | Per-device FCM attempt log recording `provider_accepted`, `invalid_registration`, `retryable_error`, or `failed` | Cascades on outbox delete |
-| `report_runs` | One logical daily report per `(report_date, timezone)` enforced by `UNIQUE(report_run_key)` | Kept |
-| `report_attempts` | Separate SMTP send attempts (`smtp_accepted`, `failed`, `skipped_disabled`) per report run | Cascades on report delete |
-| `worker_heartbeats` | Latest PID, status, and last successful cycle timestamp for the `supervisor` worker | Updated in place |
-| `llm_investigations` | Schema-validated triage outputs, token counts, tool steps, and failure details | Cascades on incident delete |
+| `devices` | FCM tokens (SHA-256 hash and raw value), environment and category scopes, status (`active`, `revoked`, `invalid_token`) | Never deleted; revoked and invalid rows keep their token |
+| `collection_cursors` | Last timestamp, container ID, and gap flags per source (`docker_events:<env>`, `logs:<env>:<service>`) | Updated in place |
+| `availability_observations` | Probe status, HTTP code, latency, error class, `local_network_ok` | Pruned after `RETENTION_DAYS` |
+| `maintenance_windows` | Planned maintenance excluded from downtime | Kept |
+| `docker_events` | Redacted container lifecycle events (action, exit code, OOM flag, image) | Pruned after `RETENTION_DAYS` |
+| `normalized_events` | Redacted log lines with a SHA-256 `dedup_key` of `(env, service, timestamp, raw message)`; duplicates are skipped by lookup, not by a unique constraint | Pruned after `RETENTION_DAYS` |
+| `incidents` | Grouped incidents with fingerprint, count, severity, and JSON evidence. Status is `open` or `resolved`; `acknowledged` exists in the schema but nothing sets it yet | Resolved rows pruned after `RETENTION_DAYS` |
+| `incident_timeline` | Append-only history (`opened`, `grouped_occurrence`, `escalated`, `resolved`) | Deleted with its incident |
+| `deployments` | Container replacements with image ref and `operator_confidence` | Kept (not populated in production yet, see below) |
+| `outbox_notifications` | Push queue, unique on `dedup_key`, with attempt count and next retry time | Kept |
+| `delivery_attempts` | Per-device FCM result: `provider_accepted`, `invalid_registration`, `retryable_error`, or `failed` | Deleted with its outbox row |
+| `report_runs` | One daily report per `(report_date, timezone)`, enforced by `UNIQUE(report_run_key)` | Kept |
+| `report_attempts` | SMTP send attempts (`smtp_accepted`, `failed`, `skipped_disabled`) | Deleted with its report |
+| `worker_heartbeats` | PID, status, and last successful cycle for the supervisor | Updated in place |
+| `llm_investigations` | Triage output, estimated token counts, tool steps, failures | Deleted with its incident |
 
-## Alert rules and deduplication
+## Alert rules
 
-`RuleEngine` (`RULE_VERSION = "2.0.0"`) maps incoming signals to seven categories: `availability`, `recovery`, `deployments`, `application_errors`, `suspicious_activity`, `resources`, and `monitor_health`.
+`RuleEngine` (`RULE_VERSION = "2.0.0"`) opens incidents in six categories: `availability`, `deployments`, `application_errors`, `suspicious_activity`, `resources`, and `monitor_health`. The seventh subscription category, `recovery`, is used for the notification sent when an incident resolves.
 
-### Deterministic signal mapping
-
-| Source | Condition | Category | Severity | Auto-recovery |
+| Source | Condition | Category | Severity | Auto-resolves |
 | --- | --- | --- | --- | --- |
-| HTTP probe | Consecutive non-network-uncertain failures >= `HTTP_FAILURE_CONFIRM_THRESHOLD` | `availability` | `critical` | Yes, on `up` |
+| HTTP probe | Consecutive failures (excluding network-uncertain ones) >= `HTTP_FAILURE_CONFIRM_THRESHOLD` | `availability` | `critical` | Yes, on `up` |
 | Docker event | `oom` or `oom_killed=true` | `resources` | `critical` | Yes, on `start` |
 | Docker event | `unhealthy` | `availability` | `critical` | Yes, on `healthy` |
-| Docker event | `die` with non-zero exit code (`137`/`139` critical, others warning) | `availability` | `critical` / `warning` | Yes, on `start` |
+| Docker event | `die` with non-zero exit (`137`/`139` critical, others warning) | `availability` | `critical` / `warning` | Yes, on `start` |
 | Docker event | `stop`, `kill`, or `restart` | `availability` | `warning` | `stop`/`kill` on `start` |
-| Container ID change | New container ID on `start` or during log collection | `deployments` | `informational` | N/A (notifies right away) |
-| Log batch | Sensitive path probe (`/.env`, `/.git`, `/wp-login.php`, `/phpmyadmin`, `/admin`, `/actuator`, `/.aws/credentials`, `/config.yaml`) | `suspicious_activity` | `critical` if HTTP 2xx, else `warning` | Manual |
-| Log batch | Traceback, unhandled exception, fatal error, or panic | `application_errors` | `critical` | Manual |
-| Log batch | Background task/job failure or retry exhaustion | `application_errors` | `warning` | Manual |
-| Log batch | HTTP 5xx count >= `RULE_5XX_THRESHOLD` | `application_errors` | `critical` | Manual |
-| Log batch | HTTP 404 count >= `RULE_404_THRESHOLD` | `suspicious_activity` | `warning` | Manual |
-| Log batch | Validation/400/422 count >= `RULE_VALIDATION_THRESHOLD` | `application_errors` | `warning` | Manual |
-| Log batch | Auth failure/401 count >= `RULE_AUTH_FAIL_THRESHOLD` | `suspicious_activity` | `warning` | Manual |
-| Host resources | Root `/` disk >= `RULE_DISK_PERCENT_THRESHOLD` (`>= 95%` critical) | `resources` | `warning` / `critical` | Yes, when below threshold |
-| Host resources | Memory >= `RULE_MEMORY_PERCENT_THRESHOLD` (`>= 95%` critical) | `resources` | `warning` / `critical` | Yes, when below threshold |
-| Collector status | SSH, Docker events, log fetch, or resource snapshot failure | `monitor_health` | `warning` | Yes, when check succeeds |
+| Container ID change | New container ID on `start` or during log collection | `deployments` | `informational` | No (always notifies) |
+| Log batch | Probe of a sensitive path (`/.env`, `/.git`, `/wp-login.php`, `/phpmyadmin`, `/admin`, `/actuator`, `/.aws/credentials`, `/config.yaml`) | `suspicious_activity` | `critical` on HTTP 2xx, else `warning` | No |
+| Log batch | Traceback, unhandled exception, fatal error, or panic | `application_errors` | `critical` | No |
+| Log batch | Background job failure or retries exhausted | `application_errors` | `warning` | No |
+| Log batch | HTTP 5xx count >= `RULE_5XX_THRESHOLD` | `application_errors` | `critical` | No |
+| Log batch | HTTP 404 count >= `RULE_404_THRESHOLD` | `suspicious_activity` | `warning` | No |
+| Log batch | Validation/400/422 count >= `RULE_VALIDATION_THRESHOLD` | `application_errors` | `warning` | No |
+| Log batch | Auth failure/401 count >= `RULE_AUTH_FAIL_THRESHOLD` | `suspicious_activity` | `warning` | No |
+| Host resources | Root `/` disk >= `RULE_DISK_PERCENT_THRESHOLD` (critical at 95%) | `resources` | `warning` / `critical` | Yes, below threshold |
+| Host resources | Memory >= `RULE_MEMORY_PERCENT_THRESHOLD` (critical at 95%) | `resources` | `warning` / `critical` | Yes, below threshold |
+| Collector status | SSH, Docker events, log fetch, or resource snapshot failure | `monitor_health` | `warning` | Yes, on success |
 
-Docker `exec_*` events are ignored so interactive shells and healthcheck exec commands do not create noise. Any log line matching a case-insensitive substring in `RULE_SUPPRESSIONS` is skipped before rules run.
+The container ID rule does not fire in production yet. The supervisor calls `collect_service_logs(env, svc)` without a container ID, so the `logs:` cursor never stores one and there is nothing to compare against. The tests pass because they seed the cursor directly. Fixing this means persisting the container ID from `compose_ps` or the event stream.
 
-### Grouping, cooldowns, and push deduplication
+Docker `exec_*` events are ignored so that interactive shells and healthcheck execs do not create noise. Log lines containing any case-insensitive substring from `RULE_SUPPRESSIONS` are dropped before the rules run.
 
-Open and acknowledged incidents group by `(environment, service, category, fingerprint)`:
+### Grouping, cooldowns, and retries
 
-- The first match opens the incident and queues a notification when severity is `critical` or `warning` (or when `force_notify=True` for deployments).
-- Repeat matches increment `occurrence_count` and add a timeline entry. Another push only goes out if severity escalates to `critical`, or if `RULE_COOLDOWN_SECONDS` has passed, the incident is still `open`, and `occurrence_count % 5 == 0`.
-- Outbox rows use `dedup_key = inc:<incident_id>:<transition>:<YYYY-MM-DDTHH:MM>` with `INSERT OR IGNORE`, which limits bursts to at most one notification per incident transition per minute.
-- Temporary FCM errors retry up to 5 times with exponential backoff `min(300, 15 * 2^(attempts - 1))` seconds (15s, 30s, 60s, 120s). Permanent invalid tokens (`HTTP 400/404` with `UNREGISTERED` or `INVALID_ARGUMENT`) mark the device `invalid_token` so future cycles skip it.
+Open incidents are grouped by `(environment, service, category, fingerprint)`.
 
-## Honest uptime and gap accounting
+- The first match opens the incident and queues a push if the severity is `critical` or `warning`, or if `force_notify=True` (deployments).
+- Later matches increase `occurrence_count` and add a timeline row. Another push is sent only when severity escalates to `critical`, or when `RULE_COOLDOWN_SECONDS` has passed, the incident is still `open`, and `occurrence_count % 5 == 0`.
+- Outbox rows use `dedup_key = inc:<incident_id>:<transition>:<YYYY-MM-DDTHH:MM>` with `INSERT OR IGNORE`, so one incident transition produces at most one outbox row per minute.
+- HTTP 429/500/502/503/504 and network errors are retried with a delay of `min(300, 15 * 2^(attempts - 1))` seconds, up to 5 attempts in total (retries after 15, 30, 60, and 120 s), and the row is then marked `failed`. A retry re-sends to every subscribed device, including devices that accepted the earlier attempt, so a partial failure can produce duplicate pushes.
+- HTTP 400/404 responses containing `UNREGISTERED` or `INVALID_ARGUMENT` mark the device `invalid_token`. FCM also uses `INVALID_ARGUMENT` for malformed payloads, so a payload bug could disable healthy devices; checking the error details would be safer.
 
-`AvailabilityCollector.compute_uptime_summary()` splits a reporting window into five non-overlapping buckets:
+## Uptime and gap accounting
+
+`AvailabilityCollector.compute_uptime_summary()` splits a reporting window into five buckets that do not overlap:
 
 - `healthy_seconds`: probes returning HTTP 2xx or 3xx outside maintenance windows.
-- `unplanned_down_seconds`: confirmed or unconfirmed `app_failure` or `timeout` slices while local network connectivity works.
-- `maintenance_seconds`: slices inside configured `maintenance_windows`.
-- `local_network_uncertain_seconds`: failed probes where `local_net_check()` reported local network loss. These never fire outage alerts or count as server downtime.
-- `unknown_seconds`: gaps wider than `2.5 * expected_interval_seconds` (for example, when the monitor host was powered off).
+- `unplanned_down_seconds`: `app_failure` or `timeout` probes while the local network check passes.
+- `maintenance_seconds`: time inside `maintenance_windows`.
+- `local_network_uncertain_seconds`: failed probes where `local_net_check()` reported that the monitor itself was offline. These do not raise outage alerts or count as downtime.
+- `unknown_seconds`: for a gap between probes longer than `2.5 * expected_interval_seconds` (for example, the monitor was off), everything past the first interval. The first interval is credited to the previous probe's status.
 
-Observed uptime is `healthy_seconds / (healthy_seconds + unplanned_down_seconds)`, reported alongside `coverage_pct` and `sampling_uncertainty_seconds` so daily summaries never pretend an unmonitored gap was 100% uptime.
+Observed uptime is `healthy_seconds / (healthy_seconds + unplanned_down_seconds)`, reported with `coverage_pct` and `sampling_uncertainty_seconds`, so an unmonitored gap is not reported as uptime.
 
-For Docker events, `collect_docker_events()` marks `gap_detected = 1` in `collection_cursors` when output gets truncated, lines fail JSON parsing, or Docker returns 256 or more events (`DOCKER_EVENT_HISTORY_LIMIT`). Those gaps show up in the daily email report.
+`create_app()` does not pass a `local_net_check` today, so it defaults to "network is fine". Until one is wired in, `local_network_uncertain_seconds` stays at zero, and if the monitor host loses its network, the failed probes count as downtime and can raise `availability` alerts.
 
-## Secret redaction boundary
+For Docker events, `collect_docker_events()` sets `gap_detected = 1` on the cursor when output is truncated, lines fail to parse as JSON, or Docker returns 256 or more events (`DOCKER_EVENT_HISTORY_LIMIT`). Each cycle overwrites the flag, and the daily report lists whichever cursors are flagged when it runs, so a gap that cleared earlier in the day does not appear.
 
-`stackwatch.core.redactor.redact_text()` runs before saving normalized logs, incident titles, push bodies, and AI triage context. It strips ANSI escape codes and non-printable control bytes, replaces PEM private keys, `Authorization: Bearer` headers, standalone bearer tokens, credentials in URLs (`scheme://user:pass@host`), common `key=value` secret fields, JWTs, and common API token prefixes (`sk-`, `AIza`, `gh[pousr]_`, `AKIA`), and cuts oversized strings with an explicit `...[TRUNCATED]` marker.
+## Secret redaction
+
+`stackwatch.core.redactor.redact_text()` runs on normalized log lines, Docker event excerpts, incident titles, push bodies, and the AI triage context. It strips ANSI escapes and other control bytes; replaces PEM private keys, `Authorization: Bearer` headers, bare bearer tokens, URL credentials (`scheme://user:pass@host`), common `key=value` secret fields, JWTs, and common token prefixes (`sk-`, `AIza`, `gh[pousr]_`, `AKIA`); and truncates long strings with a `...[TRUNCATED]` marker.
+
+It is pattern based, so it will miss secrets that do not match a known shape. The incident `evidence` JSON is stored as built by each rule, and some fields, such as the raw collector error text on `monitor_health` incidents, are not passed through the redactor.

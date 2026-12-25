@@ -1,21 +1,23 @@
 # Operations runbook
 
-Steps for running stackWatch under systemd, configuring read-only remote SSH keys, setting up HTTPS for iPhone Web Push, and debugging common runtime issues.
+How to run stackWatch under systemd, limit the SSH key on the servers it watches, set up HTTPS for iPhone Web Push, and work through common problems.
 
-## Deployment with systemd
+## Running under systemd
 
-A reference unit file lives at `deploy/stackwatch.service`. It runs Gunicorn with one `gthread` worker, sets `UMask=0077`, and turns on `NoNewPrivileges=true` and `PrivateTmp=true`. The sample unit does not set `User=` or `Group=`; if you run it under a dedicated service user, make sure that user owns the SSH config/keys and has Docker access if `LOCAL_TRANSPORT=local` is enabled.
+A sample unit is in `deploy/stackwatch.service`. It runs Gunicorn with one `gthread` worker and sets `UMask=0077`, `NoNewPrivileges=true`, and `PrivateTmp=true`.
 
-1. Place the repository at `/opt/stackwatch` (or update `WorkingDirectory`, `EnvironmentFile`, and `ExecStart` in the unit file).
-2. Run `make setup` and generate `ADMIN_PASSWORD_HASH` with `uv run stackwatch hash-password`.
-3. Check file permissions on secrets and private keys:
+The sample has no `User=` or `Group=`, so as written it runs as root. For anything beyond a test machine, add a dedicated service user. That user needs to own the SSH config and keys, and needs Docker access if `LOCAL_ENABLED=true`.
+
+1. Put the repository at `/opt/stackwatch`, or change `WorkingDirectory`, `EnvironmentFile`, and `ExecStart` in the unit.
+2. Run `make setup`, then generate `ADMIN_PASSWORD_HASH` with `uv run stackwatch hash-password`.
+3. Tighten permissions on secrets and keys:
    ```bash
-   chmod 700 certs credentials
+   chmod 700 certs credentials state
    chmod 600 .env certs/server.key
    chmod 600 certs/ca.key 2>/dev/null || true
    chmod 600 credentials/*.json 2>/dev/null || true
    ```
-4. Validate configuration before starting the service:
+4. Validate the configuration:
    ```bash
    uv run stackwatch validate-config --env-file /opt/stackwatch/.env --require-tls
    ```
@@ -27,16 +29,16 @@ A reference unit file lives at `deploy/stackwatch.service`. It runs Gunicorn wit
    sudo systemctl status stackwatch
    ```
 
-Check liveness after startup:
+Then check that it answers:
 
 ```bash
 curl -k https://localhost:8443/healthz
 # {"status":"ok"}
 ```
 
-## Remote SSH host setup
+## Remote SSH hosts
 
-Remote collection uses OpenSSH in non-interactive mode with strict host-key checks so you do not need to install any agent on production or staging servers:
+stackWatch uses the OpenSSH client in non-interactive mode with strict host key checking, so nothing has to be installed on the servers it watches:
 
 ```text
 ssh -o BatchMode=yes \
@@ -46,19 +48,19 @@ ssh -o BatchMode=yes \
     -o KbdInteractiveAuthentication=no \
     [-o UserKnownHostsFile=<path>] \
     [-i <identity_file> -o IdentitiesOnly=yes] \
-    -- <SSH_HOST_ALIAS> <reviewed_template>
+    -- <SSH_HOST_ALIAS> <template command>
 ```
 
-### Preparing a remote host
+### Preparing a host
 
-1. Generate a dedicated monitoring SSH keypair on the stackWatch host and set the private key to `chmod 600`.
-2. Add a host alias in `~/.ssh/config` matching `PRODUCTION_SSH_HOST_ALIAS` or `STAGING_SSH_HOST_ALIAS`.
-3. Add the server's host key to `known_hosts` (or `*_SSH_KNOWN_HOSTS_FILE`) before enabling the environment. Because `StrictHostKeyChecking=yes` is always on, unknown or changed host keys fail closed.
-4. Limit the remote account to the minimum permissions needed for the read-only commands below.
+1. Generate a dedicated SSH key pair for monitoring on the stackWatch host and `chmod 600` the private key.
+2. Add a host alias in `~/.ssh/config` that matches `PRODUCTION_SSH_HOST_ALIAS` or `STAGING_SSH_HOST_ALIAS`.
+3. Add the server's host key to `known_hosts` (or to `*_SSH_KNOWN_HOSTS_FILE`) before enabling the environment. `StrictHostKeyChecking=yes` is always set, so an unknown or changed host key makes the connection fail.
+4. Give the remote account only what the commands below need, then restrict the key as described in the next section.
 
-### Exact commands executed on remote hosts
+### Commands stackWatch can run
 
-stackWatch performs strictly **read-only outage detection**. The seven templates below are the only commands it can execute over SSH—none of them modify files, alter configuration, or stop, restart, or exec into containers. Any unknown template or unsafe parameter is rejected before SSH starts.
+These seven templates are the only commands stackWatch knows how to send. None of them write files, change configuration, or stop, restart, or exec into containers. The monitoring loop currently uses `docker_events_snapshot`, `compose_logs`, and `host_resources`; `compose_ps` and `clock_check` are reserved for AI triage tools, and `compose_images` and `audit_tail` have no callers yet.
 
 | Template | Remote command |
 | --- | --- |
@@ -70,54 +72,60 @@ stackWatch performs strictly **read-only outage detection**. The seven templates
 | `compose_images` | `docker compose ... images --format json` |
 | `audit_tail` | `tail -n <1..1000> <audit_source>` |
 
-Every command runs with `shell=False` and `stdin=DEVNULL` in its own process group. If a command hits `SSH_TIMEOUT_SECONDS`, stackWatch sends `SIGTERM` to the whole process group, waits 1.5 seconds, and sends `SIGKILL` if it is still running.
+Unknown templates and host, path, or service values that fail the regex checks are rejected before `ssh` starts. Tail counts are clamped to 1 to 1000, and time arguments are shell-quoted. `audit_tail` can read any file the remote account can read, so keep that account's file access narrow.
+
+On the monitor host, `ssh` (or `docker` for local transport) runs with `shell=False` and `stdin=DEVNULL` in its own process group. On the remote side, sshd hands the command string to the account's login shell; `host_resources` relies on that for its `;` separators, which is why every argument is `shlex.quote`d. When a command runs past `SSH_TIMEOUT_SECONDS`, stackWatch sends `SIGTERM` to the local process group, waits 1.5 seconds, and then sends `SIGKILL`. The remote command can keep running briefly after the local `ssh` exits.
+
+In local mode, `host_resources` runs `docker --context <ctx> compose ... stats --no-stream --format json` instead of plain `docker stats`.
 
 ### Enforcing read-only access on the target server
 
-You do not need to rely on stackWatch's client-side allowlist alone. Lock down the dedicated monitoring key in the remote user's `~/.ssh/authorized_keys` file so the server itself rejects any command outside the approved read-only list:
+Docker access is root-equivalent: anyone who can talk to the Docker daemon can start a privileged container. The templates above are read-only, but the key that runs them is not, so restrict it on the server as well.
+
+In the remote user's `~/.ssh/authorized_keys`:
 
 ```text
 command="/usr/local/bin/stackwatch-ro",restrict,from="<MONITOR_IP>" ssh-ed25519 AAAA... stackwatch-ro
 ```
 
-- `restrict` disables port forwarding, X11 forwarding, agent forwarding, and interactive PTY shells.
-- `from="<MONITOR_IP>"` restricts the key to your stackWatch host IP.
-- `command="/usr/local/bin/stackwatch-ro"` runs a small wrapper script that checks `$SSH_ORIGINAL_COMMAND` against the read-only templates in the table above and exits non-zero on anything else.
+- `restrict` turns off port, X11, and agent forwarding and PTY allocation.
+- `from="<MONITOR_IP>"` only accepts the key from the stackWatch host.
+- `command="/usr/local/bin/stackwatch-ro"` runs a wrapper instead of the requested command. The repository does not ship this script; you write it. It should match `$SSH_ORIGINAL_COMMAND` against patterns for the templates above (they contain variable parts such as `--since`, `--tail`, and quoted service names) and exit non-zero for anything else.
 
-Because raw Linux `docker` group membership grants root-equivalent access to the Docker daemon, always pair a Docker-capable monitoring key with a forced-command wrapper (`command="..."`) or route Docker reads through a read-only Docker socket proxy (`POST=0`). If you add more read-only templates in `src/stackwatch/collectors/ssh.py`, update this table and your server-side wrapper to match.
+Another option is to point Docker reads at a read-only Docker socket proxy (for example one configured with `POST=0`) instead of the real socket. If you add templates in `src/stackwatch/collectors/ssh.py`, update the table above and your wrapper.
 
-## TLS and iPhone Web Push setup
+## TLS and iPhone Web Push
 
-Browser PushManager and `Secure` cookies require trusted HTTPS.
+Browser push and `Secure` cookies need HTTPS that the device trusts.
 
-### Desktop development with mkcert
+### Desktop with mkcert
 
 ```bash
 make cert
 ```
 
-`make cert` generates `certs/server.crt` and `certs/server.key` (`0600`) for `localhost`, `127.0.0.1`, `stackwatch.local`, and your primary LAN IP.
+This writes `certs/server.crt` and `certs/server.key` (`0600`) for `localhost`, `127.0.0.1`, `stackwatch.local`, and your primary LAN IP.
 
 ### iPhone (iOS 16.4+) over LAN with a private Root CA
 
-1. Create the local Root CA (`certs/ca.crt`, valid 825 days) and SAN server certificate (`certs/server.crt`, valid 397 days):
+1. Create a local Root CA (`certs/ca.crt`, valid 825 days) and a server certificate (`certs/server.crt`, valid 397 days):
    ```bash
    bash scripts/gen_certs.sh ./certs stackwatch.local <LAN_IP>
    ```
-   Keep `certs/ca.key` and `certs/server.key` (`0600`) on the host machine.
-2. Set `TLS_CERT_FILE=./certs/server.crt`, `TLS_KEY_FILE=./certs/server.key`, `PUBLIC_CA_CERT_FILE=./certs/ca.crt`, and `APP_ORIGIN=https://<LAN_IP_OR_HOST>:8443` in `.env`. If your LAN IP changes often, set `TRUSTED_HOSTS=*`.
-3. Open `https://<LAN_IP_OR_HOST>:8443/setup/certificate` in Safari on your iPhone and download `stackwatch-root-ca.crt`.
+   Keep `certs/ca.key` and `certs/server.key` (`0600`) on the host.
+2. In `.env`, set `TLS_CERT_FILE=./certs/server.crt`, `TLS_KEY_FILE=./certs/server.key`, `PUBLIC_CA_CERT_FILE=./certs/ca.crt`, and `APP_ORIGIN=https://<LAN_IP_OR_HOST>:8443`. If the LAN IP changes, add the new addresses to `TRUSTED_HOSTS`. `TRUSTED_HOSTS=*` also works but turns off the Host check and weakens the Origin check.
+3. On the iPhone, open `https://<LAN_IP_OR_HOST>:8443/setup/certificate` in Safari and download `stackwatch-root-ca.crt`.
 4. Install the profile under Settings > General > VPN & Device Management.
 5. Turn on full trust under Settings > General > About > Certificate Trust Settings.
-6. Reopen `APP_ORIGIN` in Safari (confirm there is no certificate warning), tap Share > Add to Home Screen, open stackWatch from the Home Screen icon, sign in, and tap the bell icon.
+6. Open `APP_ORIGIN` in Safari again and confirm there is no certificate warning. Then tap Share > Add to Home Screen, open stackWatch from the Home Screen, sign in, and tap the bell.
 
-If notification permission is granted but service worker registration fails, iOS or the browser does not trust the server certificate yet.
+If notification permission is granted but service worker registration fails, the device does not trust the server certificate yet.
 
-## Operational playbooks
+## Playbooks
 
-### Rotate credentials or log out all sessions
+### Rotate credentials or sign out every session
 
-1. Generate a new password hash if you are rotating the password:
+1. For a new password, generate a new hash:
    ```bash
    uv run stackwatch hash-password
    ```
@@ -125,20 +133,20 @@ If notification permission is granted but service worker registration fails, iOS
    ```bash
    python3 -c "import secrets; print(secrets.token_hex(32))"
    ```
-3. Bump `AUTH_CONFIG_VERSION` (for example, `1` to `2`) in `.env`.
-4. Run `make validate` and restart stackWatch. All existing `sw_session` cookies stop working immediately because `validate_session()` checks both the HMAC signature and `AUTH_CONFIG_VERSION`.
+3. Change `AUTH_CONFIG_VERSION` in `.env`, for example from `1` to `2`.
+4. Run `make validate` and restart stackWatch. Settings are read at startup, so old `sw_session` cookies stop working once the new process is up, because `validate_session()` checks both the signature and `AUTH_CONFIG_VERSION`.
 
-### Diagnose `LockAcquisitionError` on startup
+### `LockAcquisitionError` at startup
 
-`state/supervisor.lock` uses an OS-level `flock` lock tied to the running worker's open file descriptor.
+`state/supervisor.lock` is held with `flock` by the running worker's open file descriptor.
 
-1. Check the PID inside `state/supervisor.lock` and look up the process (`ps -fp $(cat state/supervisor.lock)`).
-2. Confirm only one Gunicorn worker is running and `workers = 1` is still set in `gunicorn.conf.py`.
-3. Stop any stray process cleanly (`kill -TERM <pid>`). Do not delete `state/supervisor.lock` while another worker is still running, because creating a new file lets a second supervisor take a separate lock at the same time.
+1. Read the PID in the file and look up the process: `ps -fp $(cat state/supervisor.lock)`.
+2. Check that only one Gunicorn worker is running and that `gunicorn.conf.py` still has `workers = 1`.
+3. Stop the stray process with `kill -TERM <pid>`. Do not delete `state/supervisor.lock` while another worker is running: a new file gets a new lock, and two supervisors would then poll at the same time.
 
-### Inspect FCM push delivery failures
+### Push delivery failures
 
-Query `outbox_notifications`, `delivery_attempts`, and `devices` in SQLite:
+Look at `outbox_notifications`, `delivery_attempts`, and `devices`:
 
 ```bash
 sqlite3 state/stackwatch.sqlite3 "
@@ -154,16 +162,17 @@ sqlite3 state/stackwatch.sqlite3 "
 "
 ```
 
-Common outbox states and what to do:
+What the statuses mean:
 
-- `skipped_disabled`: `FCM_ENABLED=false`, or `FIREBASE_PROJECT_ID` / `FIREBASE_CREDENTIALS_FILE` is missing.
-- `no_authorized_devices`: no active, unexpired device subscribes to that environment and category. Check `SELECT id, label, status, environments_json, categories_json, subscription_expires_at FROM devices;`.
-- `retrying`: temporary HTTP `429`/`5xx` or Google OAuth refresh error. stackWatch retries automatically with backoff up to 5 attempts.
-- `invalid_registration` in `delivery_attempts`: Firebase returned `UNREGISTERED` or `INVALID_ARGUMENT`. The device is marked `invalid_token` automatically; re-enroll it from the installed PWA on your phone.
+- `skipped_disabled`: `FCM_ENABLED=false`.
+- `no_authorized_devices`: no active, unexpired device subscribes to that environment and category. Check with `SELECT id, label, status, environments_json, categories_json, subscription_expires_at FROM devices;`.
+- `retrying`: FCM returned 429, 500, 502, 503, or 504, or there was a network or OAuth refresh error. It is retried after 15, 30, 60, and 120 seconds, up to 5 attempts in total, then marked `failed`. Each retry goes to every subscribed device again, so devices that already got the push may get it twice.
+- `provider_accepted` on the outbox row means at least one device accepted. Check `delivery_attempts` for the per-device results.
+- `invalid_registration` in `delivery_attempts`: FCM returned HTTP 400 or 404 containing `UNREGISTERED` or `INVALID_ARGUMENT`, and the device was marked `invalid_token`. Re-enroll it from the installed app. `INVALID_ARGUMENT` can also mean a malformed payload, so if several devices flip at once, suspect the payload.
 
-### Investigate collection gaps
+### Collection gaps
 
-Check `collection_cursors` when a daily summary lists gaps or a `monitor_health` alert fires:
+When a daily summary lists gaps or a `monitor_health` alert fires, check `collection_cursors`:
 
 ```bash
 sqlite3 state/stackwatch.sqlite3 "
@@ -173,17 +182,22 @@ sqlite3 state/stackwatch.sqlite3 "
 "
 ```
 
-- `docker_256_event_buffer_limit_reached`: 256 or more container events happened between polls. Lower `LOG_CHECK_INTERVAL_SECONDS` or narrow `*_COMPOSE_PROJECT`.
-- `output_truncated` / `log_batch_truncated`: stdout hit `MAX_LOG_BYTES_PER_BATCH` (default 256 KiB). Raise `MAX_LOG_BYTES_PER_BATCH` or quiet noisy containers.
-- `ssh_exit_*_timeout`: the remote command ran past `SSH_TIMEOUT_SECONDS`. Check network reachability, host load, and `known_hosts`.
+- `docker_256_event_buffer_limit_reached`: 256 or more container events between polls. Shorten the interval or narrow `*_COMPOSE_PROJECT`.
+- `malformed_event_lines:N`: Docker returned lines that did not parse as JSON.
+- `output_truncated` / `log_batch_truncated`: stdout went over `MAX_LOG_BYTES_PER_BATCH` (256 KiB by default) or stderr went over 32 KiB. Raise the limit or quiet the noisy container.
+- `ssh_exit_<code>_timeout` (for example `ssh_exit_-1_timeout`): the Docker events command ran past `SSH_TIMEOUT_SECONDS`. Check reachability, host load, and `known_hosts`.
+- `log_fetch_failed_exit_<code>`: the `compose_logs` command failed.
+- `container_replaced`: the log cursor saw a different container ID.
 
-### Back up SQLite safely
+The flag reflects the most recent cycle only, so a gap that has since cleared will not show here.
 
-Because SQLite runs in WAL mode, use its online backup command while stackWatch is live instead of copying the file directly:
+### Back up SQLite
+
+The database runs in WAL mode, so use SQLite's online backup instead of copying the file while stackWatch is running:
 
 ```bash
 sqlite3 state/stackwatch.sqlite3 ".backup state/stackwatch-backup.sqlite3"
 chmod 600 state/stackwatch-backup.sqlite3
 ```
 
-Old rows in `availability_observations`, `normalized_events`, `docker_events`, and resolved `incidents` are pruned automatically on every cycle using `RETENTION_DAYS`.
+The backup includes raw FCM tokens in `devices`. Every cycle prunes `availability_observations`, `normalized_events`, `docker_events`, and resolved `incidents` older than `RETENTION_DAYS`.

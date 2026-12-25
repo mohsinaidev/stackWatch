@@ -1,14 +1,14 @@
 # HTTP API and CLI reference
 
-stackWatch has two local CLI commands for setup and validation, plus a small Flask web app for sign-in, Root CA download, and push device registration.
+stackWatch has two CLI commands for setup and a small Flask app for sign-in, Root CA download, and push device registration.
 
-## CLI commands
+## CLI
 
-Entrypoint: `uv run stackwatch <command>` (`src/stackwatch/cli.py`).
+Run commands as `uv run stackwatch <command>` (`src/stackwatch/cli.py`).
 
 ### `hash-password`
 
-Prompts interactively without echoing characters, requires at least 8 characters, generates a salted `scrypt` digest (`N=16384`, `r=8`, `p=1`, `dklen=32`, 16-byte random salt), and prints a line you can paste straight into `.env`:
+Prompts for a password without echoing it, requires at least 8 characters, and prints a salted `scrypt` hash (`N=16384`, `r=8`, `p=1`, `dklen=32`, 16-byte random salt) as a line you can paste into `.env`:
 
 ```bash
 uv run stackwatch hash-password
@@ -16,11 +16,11 @@ uv run stackwatch hash-password
 # ADMIN_PASSWORD_HASH='scrypt$16384$8$1$<salt_b64>$<derived_key_b64>'
 ```
 
-Exit codes: `0` on success, `1` if the passwords do not match or fail validation.
+Exits `0` on success and `1` if the two entries differ or the password is too short. Ctrl-C exits with `130`.
 
 ### `validate-config`
 
-Loads settings and runs fail-closed validation with zero network calls:
+Loads settings and runs the same validation as startup, without network calls. It does create `STATE_DIRECTORY` if missing, writes and removes a temporary probe file there, and looks up the `agy`/`codex` binaries on `PATH` when AI triage is on.
 
 ```bash
 uv run stackwatch validate-config --env-file .env --require-tls
@@ -28,54 +28,54 @@ uv run stackwatch validate-config --env-file .env --require-tls
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--env-file` | `.env` | Path to the `.env` file loaded underneath process environment variables |
-| `--require-tls` | `false` | Requires `TLS_CERT_FILE` and `TLS_KEY_FILE` to exist on disk |
+| `--env-file` | `.env` | `.env` file to load. Process environment variables still take precedence |
+| `--require-tls` | off | Requires `TLS_CERT_FILE` and `TLS_KEY_FILE` to exist. Validation already requires them because `APP_ORIGIN` must be HTTPS, so this flag is a belt-and-braces check |
 
-Exit codes: `0` when valid (warnings still print to stdout), `2` when one or more errors print to stderr.
+Exits `0` when valid (warnings go to stdout) and `2` when there are errors (printed to stderr).
 
-## HTTP security contract
+## Request handling and security headers
 
-Every HTTP request passes through `load_request_context` and `apply_security_headers` in `src/stackwatch/web/app.py`:
+Every request goes through `load_request_context` and `apply_security_headers` in `src/stackwatch/web/app.py`.
 
-- Request bodies cap at `MAX_CONTENT_LENGTH = 262144` bytes (256 KiB).
-- Requests whose normalized `Host` header is outside `trusted_hosts` get `400 Bad Request`.
-- Non-`GET`/`HEAD`/`OPTIONS` requests with an `Origin` header must match the scheme of `APP_ORIGIN` and a trusted host. `Origin: null` and mismatched origins get `403 Forbidden`.
-- The session cookie (`sw_session`) sets `HttpOnly`, `SameSite=Lax`, and `Secure` when `APP_ORIGIN` uses `https://`. It is signed with HMAC-SHA256 using `SESSION_SECRET` and checked against `AUTH_CONFIG_VERSION`.
-- Logged-in state-changing requests need the session's `csrf_token` in the `X-CSRF-Token` header, `csrf_token` form field, or `csrf_token` JSON body field. Missing or invalid tokens return `403` with `{"error": "invalid_csrf_token"}`.
-- Login throttling locks out a client IP (`request.remote_addr`) temporarily after 5 failed attempts within 300 seconds.
-- Every response sets these security headers:
+- Request bodies are limited to `MAX_CONTENT_LENGTH = 262144` bytes (256 KiB).
+- A request whose `Host` is not in `trusted_hosts` gets `400 Bad Request`.
+- For methods other than `GET`, `HEAD`, and `OPTIONS`, an `Origin` header, when present, must use the scheme of `APP_ORIGIN` and a trusted hostname (the port is not compared). `Origin: null` and other origins get `403 Forbidden`. Requests without an `Origin` header are not checked here and rely on the CSRF token.
+- The `sw_session` cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` when `APP_ORIGIN` is HTTPS. It is signed with HMAC-SHA256 using `SESSION_SECRET` and must carry the current `AUTH_CONFIG_VERSION`.
+- Authenticated state-changing requests need the session's CSRF token. `/logout`, `DELETE /api/devices/<id>`, and the test endpoint accept it as the `X-CSRF-Token` header, a `csrf_token` form field, or a `csrf_token` JSON field; `POST /api/devices` accepts the header or the JSON field. A missing or wrong token returns `403` with `{"error": "invalid_csrf_token"}`. `POST /login` has no CSRF token.
+- After 5 failed logins within 300 seconds from one `request.remote_addr`, that address is locked out for a while. The counters are in process memory and reset on restart; behind a reverse proxy, all clients share the proxy's address.
+- Every response sets:
   - `X-Content-Type-Options: nosniff`
   - `X-Frame-Options: DENY`
   - `Referrer-Policy: same-origin`
-  - `Content-Security-Policy`: `default-src 'self'`, scripts limited to `'self'` and `https://www.gstatic.com`, styles limited to `'self'` and `'unsafe-inline'`, connections limited to `'self'`, `https://fcmregistrations.googleapis.com`, and `https://firebaseinstallations.googleapis.com`, images limited to `'self'` and `data:`, and `frame-ancestors 'none'`.
+  - `Content-Security-Policy` with `default-src 'self'`; scripts from `'self'` and `https://www.gstatic.com`; styles from `'self'` and `'unsafe-inline'`; connections to `'self'`, `https://fcmregistrations.googleapis.com`, and `https://firebaseinstallations.googleapis.com`; images from `'self'` and `data:`; and `frame-ancestors 'none'`.
 
 ## Routes
 
-### Public routes
+### Public
 
 | Method | Path | Purpose | Status codes |
 | --- | --- | --- | --- |
-| `GET` | `/healthz` | Liveness check returning `{"status": "ok"}` | `200` |
-| `GET` | `/manifest.webmanifest` | Standalone PWA web manifest (`application/manifest+json`) | `200` |
-| `GET` | `/firebase-messaging-sw.js` | Service worker rendered with public-only Firebase web config (`Service-Worker-Allowed: /`, `Cache-Control: no-store`) | `200` |
-| `GET` | `/setup/certificate` | Browser instructions for installing the local Root CA on iPhone | `200` |
-| `GET` | `/setup/certificate/ca.crt` | Downloads `PUBLIC_CA_CERT_FILE` as `stackwatch-root-ca.crt` (only `.crt`/`.cer`/`.pem`, refuses any file containing `PRIVATE KEY`) | `200`, `403`, `404` |
-| `GET`, `POST` | `/login` | Sign-in form (`username`, `password`); sets `sw_session` cookie and redirects to `/` on success | `200`, `302` |
+| `GET` | `/healthz` | Liveness check, returns `{"status": "ok"}` | `200` |
+| `GET` | `/manifest.webmanifest` | PWA manifest (`application/manifest+json`) | `200` |
+| `GET` | `/firebase-messaging-sw.js` | Service worker with the public Firebase web config (`Service-Worker-Allowed: /`, `Cache-Control: no-store`) | `200` |
+| `GET` | `/setup/certificate` | Instructions for installing the local Root CA on iPhone | `200` |
+| `GET` | `/setup/certificate/ca.crt` | Serves `PUBLIC_CA_CERT_FILE` as `stackwatch-root-ca.crt` (`.crt`/`.cer`/`.pem` only; refuses files containing `PRIVATE KEY`) | `200`, `403`, `404` |
+| `GET`, `POST` | `/login` | Sign-in form (`username`, `password`). Sets `sw_session` and redirects to `/` on success | `200`, `302` |
 
-### Authenticated web routes
+### Signed in
 
 | Method | Path | Auth / CSRF | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/` | Session cookie (redirects to `/login`) | Home screen with the notification opt-in bell and CSRF token |
-| `POST` | `/logout` | Session cookie + CSRF | Clears `sw_session` cookie and redirects to `/login` |
+| `GET` | `/` | Session (otherwise redirect to `/login`) | Home page with the notification bell and CSRF token |
+| `POST` | `/logout` | Session + CSRF | Deletes the `sw_session` cookie in this browser and redirects to `/login`. Sessions are stateless, so a copied cookie stays valid until it expires or `AUTH_CONFIG_VERSION` changes |
 
-### Authenticated device subscription API
+### Device API
 
-Unauthenticated API calls return `401` with `{"error": "authentication_required"}`. Raw FCM tokens never come back in API responses; the API only returns a 12-character SHA-256 `token_fingerprint`.
+Unauthenticated calls get `401` with `{"error": "authentication_required"}`. Responses never include the raw FCM token, only a 12-character SHA-256 `token_fingerprint`.
 
 #### `GET /api/devices`
 
-Returns active and non-revoked devices, newest first.
+Returns every device that has not been revoked, newest first. That includes devices with status `invalid_token` and devices whose subscription has expired.
 
 ```json
 {
@@ -107,9 +107,7 @@ Returns active and non-revoked devices, newest first.
 
 #### `POST /api/devices`
 
-Registers a new device or refreshes an existing one matching the same SHA-256 token hash. Requires `X-CSRF-Token` or `csrf_token` in the JSON body.
-
-Request body:
+Registers a device, or refreshes the existing one with the same token hash. Needs the CSRF token in `X-CSRF-Token` or in the JSON body.
 
 ```json
 {
@@ -121,25 +119,25 @@ Request body:
 }
 ```
 
-- `label` defaults to `"My Phone"` and `platform` defaults to `"web"`.
-- `environments` defaults to enabled environment names (or all three if none are enabled). Allowed values: `local`, `production`, `staging`.
-- `categories` defaults to all seven notification categories.
-- Returns `201 Created` with `{"device": { ... }}`.
-- Returns `400 Bad Request` with `{"error": "..."}` if the token length is outside `20..4096` characters or `MAX_DEVICES` is reached.
-- Returns `403 Forbidden` with `{"error": "invalid_csrf_token"}` on CSRF failure.
+- `label` defaults to `"My Phone"` and `platform` to `"web"`.
+- `environments` defaults to the enabled environments (all three if none are enabled). Valid values are `local`, `production`, and `staging`. Unknown values are dropped; if none are left, all three are used.
+- `categories` defaults to all seven. Unknown values are dropped; if none are left, all seven are used.
+- Returns `201 Created` with `{"device": { ... }}` for both a new device and a refresh. A refresh reactivates a revoked device without checking `MAX_DEVICES`.
+- Returns `400` with `{"error": "..."}` if the token is not 20 to 4096 characters, or if a new token would exceed `MAX_DEVICES`.
+- Returns `403` with `{"error": "invalid_csrf_token"}` on a CSRF failure.
 
 #### `DELETE /api/devices/<device_id>`
 
-Marks the device `status = 'revoked'` with a UTC `revoked_at` timestamp so it stops receiving pushes. Requires a CSRF token.
+Sets `status = 'revoked'` and a UTC `revoked_at`, so the device gets no more pushes. Needs a CSRF token.
 
-- `200 OK`: `{"revoked": true, "device_id": 1}`
-- `404 Not Found`: `{"error": "not_found"}`
+- `200 OK`: `{"revoked": true, "device_id": 1}`. Revoking an already revoked device also returns `200` and updates `revoked_at`.
+- `404 Not Found`: `{"error": "not_found"}` when the ID does not exist.
 
 #### `POST /api/devices/<device_id>/test`
 
-Sends one test push to an active device over FCM HTTP v1. Requires a CSRF token and allows at most 3 calls per 60 seconds per `device_id`.
+Sends one test push over FCM HTTP v1. Needs a CSRF token. Each `device_id` is limited to 3 calls per 60 seconds; the counter is in memory and is checked before the device is looked up. Expired subscriptions are not checked here, so they still receive the test.
 
-- `200 OK` (provider accepted):
+- `200 OK` when FCM accepts the message:
   ```json
   {
     "ok": true,
@@ -148,5 +146,5 @@ Sends one test push to an active device over FCM HTTP v1. Requires a CSRF token 
     "error_detail": null
   }
   ```
-- `400 Bad Request`: `{"ok": false, "status": "device_not_active" | "fcm_unconfigured" | "failed", ...}`
+- `400 Bad Request`: `{"ok": false, "status": "device_not_active" | "fcm_unconfigured" | "failed", ...}`. An unknown ID also returns `device_not_active`. `error_detail` can contain raw exception text, for example from an OAuth error.
 - `429 Too Many Requests`: `{"error": "rate_limited"}`

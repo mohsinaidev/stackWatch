@@ -1,58 +1,49 @@
 # Security policy
 
-stackWatch is a small single-owner monitor that watches local or remote Docker stacks over read-only SSH and sends redacted crash and outage alerts to registered phones.
+stackWatch is a single-owner monitor. It runs read-only commands against local or remote Docker hosts and sends redacted crash and outage alerts to registered devices.
 
 ## Supported versions
 
-Only the current `main` branch receives security fixes.
+Security fixes go into `main` and ship in the next tagged release. Older releases are not patched; upgrade to the latest one.
 
 | Version | Supported |
 | --- | --- |
-| Latest (`main`) | Yes |
-| Older snapshots | No (upgrade to latest) |
+| Latest tagged release and `main` | Yes |
+| Older releases | No |
 
 ## Reporting a vulnerability
 
-Do not open a public issue for security reports.
+Please do not open a public issue for a security problem. Use GitHub's private reporting instead (Security > Advisories > "Report a vulnerability") and include what you found, how to reproduce it, and the commit or version you tested.
 
-Instead, open a private security advisory on GitHub under Security > Advisories > "Report a vulnerability". Include a description of the issue and its impact, steps to reproduce it, and the commit or version you tested.
+The project has a single maintainer, so response times are best effort. Reports are acknowledged as soon as possible, and confirmed critical issues are fixed before other work.
 
-Target response timeline:
+## What the code does to protect you
 
-| Step | Target |
-| --- | --- |
-| Initial acknowledgement | Within 48 hours |
-| Severity triage | Within 5 business days |
-| Fix or mitigation | Within 30 days (critical), 90 days (others) |
-
-## What stackWatch protects against
-
-- Credentials stay out of SQLite. Single-owner login uses `ADMIN_USERNAME` and a salted `scrypt` `ADMIN_PASSWORD_HASH` from `.env`, with stateless signed cookies. Bumping `AUTH_CONFIG_VERSION` logs out all active sessions at once.
-- Session cookies use `HttpOnly`, `SameSite=Lax`, and `Secure` on HTTPS origins. State-changing requests check CSRF tokens, match `Origin` against `APP_ORIGIN`, and validate `Host` against trusted hosts.
+- Login credentials are not stored in SQLite. The owner account is `ADMIN_USERNAME` plus a salted `scrypt` `ADMIN_PASSWORD_HASH` from `.env`, and sessions are stateless HMAC-signed cookies. Changing `AUTH_CONFIG_VERSION` and restarting invalidates every existing session.
+- The session cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` on HTTPS origins. Authenticated state-changing endpoints require a CSRF token. The `Host` header must be a trusted host, and when an `Origin` header is present it must use the scheme of `APP_ORIGIN` and a trusted hostname.
 - Every response sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, and a restrictive `Content-Security-Policy`.
-- Log excerpts, alert bodies, and incident evidence pass through `stackwatch.core.redactor` to strip terminal color codes and scrub secrets before anything is stored or pushed.
-- Read-only outage detection only: local Docker and remote SSH collectors run exclusively against a strict allowlist of seven reviewed, read-only command templates that never modify files, data, or container state on target servers, with `StrictHostKeyChecking=yes`, `BatchMode=yes`, safe identifier regexes, 256 KiB output caps, and timeouts with process-group cleanup. Any additional templates added to `src/stackwatch/collectors/ssh.py` must uphold the same strictly read-only contract.
-- Availability probes only accept `http` and `https` URLs, and FCM HTTP v1 requests verify `https://fcm.googleapis.com` before sending.
-- An OS-level `flock` lockfile (`state/supervisor.lock`) keeps two monitoring loops from overlapping and causing duplicate alert storms.
+- Log excerpts, incident titles, and push bodies go through `stackwatch.core.redactor`, which strips terminal control codes and replaces common secret patterns. This is pattern matching, so treat it as a safety net. Some structured evidence fields (for example raw collector error text on `monitor_health` incidents) are stored without redaction.
+- Collectors can only run seven read-only command templates. Identifiers are checked against allowlist regexes and shell-quoted, SSH runs with `StrictHostKeyChecking=yes` and `BatchMode=yes`, and every command has a timeout with process-group cleanup and an output cap (256 KiB stdout and 32 KiB stderr by default). New templates in `src/stackwatch/collectors/ssh.py` must stay read-only.
+- Availability probes accept only `http` and `https` URLs, and the FCM sender only posts to `https://fcm.googleapis.com`.
+- An `flock` lock on `state/supervisor.lock` stops two supervisors that share a state directory from polling at the same time.
 
 ## Threat model and known limitations
 
-- Browser Web Push and `Secure` cookies need trusted HTTPS. Devices have to trust your local Root CA (or `mkcert` for local desktop use). Keep `certs/ca.key` and `certs/server.key` on the host machine.
-- Anyone who reads `.env`, `SESSION_SECRET`, or the Firebase service account JSON gets full monitoring and notification access. Keep all of those out of Git with `chmod 600` permissions.
-- Binding to `0.0.0.0` exposes the app on every network interface. Use a firewall or bind to a specific LAN or VPN interface on untrusted networks.
-- When `LLM_ENABLED=true`, read-only local CLI agents (`agy` or `codex`) run under strict timeout, token, and daily call caps. Treat their triage notes as hints and verify before taking action.
+- The monitoring account needs Docker access on each target, and Docker access is root-equivalent. The commands stackWatch sends are read-only, but the key itself is powerful. Restrict it on the server side with `authorized_keys` options and a forced-command wrapper (see [docs/operations.md](docs/operations.md#enforcing-read-only-access-on-the-target-server)), or route Docker reads through a read-only socket proxy.
+- Anyone who can read `.env`, `SESSION_SECRET`, the SSH key, or the Firebase service account JSON gets full control of monitoring and notifications. Keep these out of Git and `chmod 600` them.
+- Logout clears the cookie in that browser only. A copied cookie stays valid until it expires (`SESSION_TTL_SECONDS`, 12 hours by default) or until you change `AUTH_CONFIG_VERSION` and restart.
+- Login throttling and the test-push rate limit are kept in memory, reset on restart, and key on `request.remote_addr`. Behind a reverse proxy, every client shares the proxy's address.
+- `TRUSTED_HOSTS=*` turns off the Host check and reduces the Origin check to a scheme comparison. Prefer listing hostnames and IPs.
+- Web Push and `Secure` cookies need trusted HTTPS, so devices must trust your local Root CA (or `mkcert` on a desktop). Keep `certs/ca.key` and `certs/server.key` on the host.
+- Binding to `0.0.0.0` listens on every interface. On untrusted networks, use a firewall or bind to a specific LAN or VPN interface.
+- The SQLite file is created `0600`, but its `-wal` and `-shm` files follow the process umask. The sample systemd unit sets `UMask=0077`; do the same if you run it another way.
+- With `LLM_ENABLED=true`, a local `agy` or `codex` CLI runs on the monitor host with a timeout and call limits. Read-only behaviour depends on that CLI's own sandbox, and the CLI can see files the service user can read. Treat its notes as hints.
 
-## Security best practices
+## Practices for operators and contributors
 
-### Do
-
-- Keep `.env`, `LOCAL_ACCESS.md`, `LOCAL_SETUP.md`, `certs/`, `credentials/`, and `state/` out of Git (enforced by `.gitignore` and `.gitleaks.toml`).
-- Lock down secret files with `chmod 600`.
-- Restrict dedicated remote monitoring SSH keys on target servers with `authorized_keys` options (`restrict`, `from="<MONITOR_IP>"`, and a `command="..."` allowlist wrapper) so read-only access is enforced server-side as well.
-- Run `make ci` and `make security` (`gitleaks`, `bandit`, and `pip-audit`) before pushing changes.
-- Rotate `SESSION_SECRET`, bump `AUTH_CONFIG_VERSION`, and regenerate `ADMIN_PASSWORD_HASH` if credentials leak.
-
-### Don't
-
-- Never commit real API keys, Firebase service account files, SMTP app passwords, TLS private keys, or LAN access credentials.
-- Never run the login flow over plain HTTP or expose stackWatch straight to the public internet without TLS and network restrictions.
+- Keep `.env`, `LOCAL_ACCESS.md`, `LOCAL_SETUP.md`, `certs/`, `credentials/`, and `state/` out of Git. `.gitignore` covers them. `.gitleaks.toml` allowlists these paths, so gitleaks will not flag secrets in them if they are force-added.
+- Use a dedicated SSH key for monitoring and restrict it with `restrict`, `from="<MONITOR_IP>"`, and a `command="..."` wrapper.
+- Run `make ci` and `make security` before pushing. Note that `make security` runs Bandit at medium severity while CI runs it at high severity.
+- If credentials leak, rotate `SESSION_SECRET`, change `AUTH_CONFIG_VERSION`, generate a new `ADMIN_PASSWORD_HASH`, and restart.
+- Never commit API keys, Firebase service account files, SMTP app passwords, TLS private keys, or LAN access notes.
+- Do not run the login flow over plain HTTP or expose stackWatch directly to the internet.

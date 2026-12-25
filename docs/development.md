@@ -1,8 +1,8 @@
 # Development and testing
 
-stackWatch runs on Python 3.12 and 3.13, locks dependencies with `uv` in `uv.lock`, and keeps every automated test offline with zero live SSH, HTTP, FCM, SMTP, or LLM calls.
+stackWatch needs Python 3.12 or newer (CI runs 3.13) and locks dependencies with `uv` in `uv.lock`. The automated tests replace SSH, HTTP, FCM, SMTP, and the AI CLIs with test doubles, so they do not touch the network.
 
-## Local environment setup
+## Local setup
 
 ```bash
 make setup
@@ -10,67 +10,73 @@ uv run stackwatch hash-password   # paste ADMIN_PASSWORD_HASH into .env
 make validate
 ```
 
-`setup.sh` installs `uv` if missing, runs `uv sync --all-groups`, creates `certs/`, `credentials/`, and `state/` with restrictive permissions, creates `.env` with a 64-hex-character `SESSION_SECRET` when absent, and generates local TLS certificates without overwriting existing ones.
+`setup.sh` installs `uv` if it is missing, runs `uv sync --all-groups`, creates `certs/` and `credentials/` with mode `0700` and `state/` with the default umask, writes a `.env` with a random 64-hex-character `SESSION_SECRET` if there is none, and generates local TLS certificates without overwriting existing ones.
 
-## Daily development commands
+## Make targets
 
-| Command | Action |
+| Command | What it runs |
 | --- | --- |
-| `make ci` | Runs `ruff format --check`, `ruff check`, `mypy src`, `pytest` with coverage, Node FCM tests, and `gitleaks` |
-| `make check` | Runs lint, typecheck, and all tests without `gitleaks` |
-| `make test` | Runs `uv run pytest --cov=stackwatch --cov-report=term-missing -v` and `node --test tests/fcm_notifications.test.cjs` |
-| `make lint` | Runs `uv run ruff check .` |
-| `make format` | Formats Python files with `uv run ruff format .` |
-| `make fix` | Applies safe `ruff` autofixes |
-| `make typecheck` | Runs `uv run mypy src` |
-| `make security` | Runs `bandit`, `pip-audit`, and `gitleaks` |
-| `make build` | Builds source distribution (`.tar.gz`) and wheel (`.whl`) into `dist/` via `uv build` |
-| `make clean` | Removes build artifacts, caches, coverage files, and SARIF reports |
+| `make ci` | `ruff format --check`, `ruff check`, `mypy src`, `pytest` with coverage, the Node FCM tests, and `gitleaks` |
+| `make check` | Lint, typecheck, and all tests, without `gitleaks` |
+| `make test` | `uv run pytest --cov=stackwatch --cov-report=term-missing -v` and `node --test tests/fcm_notifications.test.cjs` |
+| `make lint` | `uv run ruff check .` |
+| `make format` | `uv run ruff format .` |
+| `make fix` | `ruff` autofixes |
+| `make typecheck` | `uv run mypy src` |
+| `make security` | `bandit` (high confidence, medium severity), `pip-audit`, and `gitleaks` |
+| `make build` | `uv build`, writing the sdist (`.tar.gz`) and wheel (`.whl`) to `dist/` |
+| `make clean` | Removes build output, caches, coverage files, and SARIF reports |
 
-## Offline testing architecture
+## How the tests stay offline
 
-Every external integration on `create_app()` accepts an optional test double. Tests exercise real Flask routes, SQLite transactions, rules, and supervisor cycles completely offline:
+`create_app()` takes an optional replacement for each external dependency. The tests use real Flask routes, real SQLite transactions, the real rule engine, and real supervisor cycles, with these swapped out:
 
-| Dependency seam | Parameter on `create_app()` | Real default |
+| Dependency | `create_app()` parameter | Production default |
 | --- | --- | --- |
-| Wall clock | `clock` | `stackwatch.core.redactor.utc_now` |
-| SSH / local Docker execution | `ssh_runner` | `subprocess.Popen` in `SSHCollector` |
-| Availability HTTP probe | `http_probe` | `default_http_probe` (`urllib.request`) |
-| FCM delivery transport | `fcm_transport` | `FCMHttpV1Transport` |
-| SMTP sender | `smtp_sender` | `default_smtp_sender` (`smtplib`) |
-| AI investigator provider / CLI | `llm_provider_call`, `llm_cli_runner` | `LocalAgentCLIProvider` (`agy` / `codex`) |
+| Clock | `clock` | `stackwatch.core.redactor.utc_now` |
+| SSH / local Docker | `ssh_runner` | `subprocess.Popen` in `SSHCollector` |
+| HTTP probe | `http_probe` | `default_http_probe` (`urllib.request`) |
+| FCM transport | `fcm_transport` | `FCMHttpV1Transport` |
+| SMTP | `smtp_sender` | `default_smtp_sender` (`smtplib`) |
+| AI provider / CLI | `llm_provider_call`, `llm_cli_runner` | `LocalAgentCLIProvider` (`agy` / `codex`) |
 
-Test suites:
+Nothing blocks sockets at the test level, so a new test that forgets to inject a double could reach the network. Some tests start local processes (`sys.executable`, and `bash scripts/gen_certs.sh`, which needs `openssl`).
 
-- `tests/test_stackwatch.py` and `tests/test_full_coverage.py`: Python unit and integration tests for auth, CSRF/Origin/Host checks, SSH command allowlisting, subprocess timeout cleanup, incremental cursors, rule grouping and cooldowns, uptime uncertainty, outbox retries, daily reports, and AI triage fallbacks.
-- `tests/fcm_notifications.test.cjs`: Node.js (`node --test`) tests for browser push capability checks, service worker registration failures, and foreground/background notification display.
+Test files:
 
-## CI, security, and release workflows
+- `tests/test_stackwatch.py` and `tests/test_full_coverage.py`: Python tests for auth, CSRF and Host/Origin checks, the SSH command allowlist, timeout cleanup, log cursors, rule grouping and cooldowns, uptime gaps, outbox retries, daily reports, and AI triage fallbacks.
+- `tests/fcm_notifications.test.cjs`: Node (`node --test`) tests for browser push support checks, service worker registration failures, and foreground and background notification display.
 
-Four GitHub Actions workflows run on pull requests and pushes to `main`:
+See [VERIFICATION.md](../VERIFICATION.md) for the latest results and for two features whose tests pass but which are not wired up in production.
 
-- `.github/workflows/lint.yml`: runs `ruff check .` and `ruff format --check .`.
-- `.github/workflows/ci.yml`: installs locked dependencies via `.github/actions/setup` (Python `3.13`), runs `mypy src`, `pytest` with coverage, and Node.js `22` FCM tests.
-- `.github/workflows/security.yml`: runs `gitleaks` across full Git history, `bandit` high-confidence/high-severity SAST, and `pip-audit` against OSV (also runs weekly on Tuesdays at `03:00 UTC`).
-- `.github/workflows/release.yml`: runs `release-please` on pushes to `main` to open or update the Release PR (`CHANGELOG.md` and version sync across `pyproject.toml`, `src/stackwatch/__init__.py`, and `uv.lock`), and publishes the GitHub Release with `uv build` artifacts and `SHA256SUMS.txt` when merged. See [Releasing](releasing.md).
+## CI and release workflows
 
-Code style rules live in `pyproject.toml`: `ruff` targets `py312` with `line-length = 110` and rule groups `E`, `F`, `I`, `UP`, `B`, and `SIM` (ignoring `E501`). `mypy` checks `src/` with `warn_unused_ignores = true` and `warn_redundant_casts = true`.
+- `.github/workflows/lint.yml`: `ruff check .` and `ruff format --check .`.
+- `.github/workflows/ci.yml`: installs locked dependencies through `.github/actions/setup` (Python 3.13), then runs `mypy src`, `pytest` with coverage, and the FCM tests on Node 22.
+- `.github/workflows/security.yml`: `gitleaks`, `bandit` (high confidence, high severity), and `pip-audit`. It also runs weekly on Tuesdays at 03:00 UTC. With `gitleaks-action`, push and PR runs scan the new commits; the scheduled run covers the full history.
+- `.github/workflows/release.yml`: runs release-please on pushes to `main`. See [Releasing](releasing.md).
 
-## Checklist for extending stackWatch
+Lint, CI, and Security run on pull requests and on pushes to `main`, and skip pushes that only change Markdown files. Release runs on pushes to `main` and on manual dispatch.
+
+Bandit is stricter locally (medium severity) than in CI (high severity), so `make security` can fail on findings CI would let through.
+
+Style settings are in `pyproject.toml`: `ruff` targets `py312` with `line-length = 110` and the `E`, `F`, `I`, `UP`, `B`, and `SIM` rule groups (ignoring `E501`). `mypy` checks `src/` with `warn_unused_ignores = true` and `warn_redundant_casts = true`.
+
+## Extending stackWatch
 
 ### Adding a new alert rule
 
-1. Put the incident under one of the seven `NOTIFICATION_CATEGORIES` in `src/stackwatch/core/config.py`.
-2. Pick a stable, low-cardinality `fingerprint` so repeat hits group into one incident instead of opening a new one every cycle.
-3. Pass untrusted log excerpts through `redact_text()` before storing them in `evidence_json` or formatting push bodies.
-4. Honor `RULE_SUPPRESSIONS` for log-based rules, and call `resolve_by_fingerprint` when the alert has a clear healthy state.
-5. Add regression tests for threshold edges, cooldown deduplication, and recovery alerts where applicable.
+1. Use one of the existing `NOTIFICATION_CATEGORIES` in `src/stackwatch/core/config.py`.
+2. Choose a stable, low-cardinality `fingerprint` so repeat hits group into one incident.
+3. Run untrusted text through `redact_text()` before it goes into a title, a push body, or `evidence`. `upsert_incident` stores `evidence` as given.
+4. Respect `RULE_SUPPRESSIONS` for log-based rules, and call `resolve_by_fingerprint` if the condition has a clear healthy state.
+5. Add tests for threshold edges, cooldown grouping, and recovery.
 
 ### Adding a new collector template
 
-You can add as many diagnostic collector templates as your infrastructure needs, as long as every command stays strictly **read-only**—it must only inspect state and never modify files, data, or running containers on target servers (no writes, restarts, deletions, or `docker exec`).
+New templates are welcome as long as they only read state. They must not write files, change data, or touch running containers (no writes, restarts, deletes, or `docker exec`).
 
-1. Add the template name explicitly in `build_remote_command()` inside `src/stackwatch/collectors/ssh.py`. Validate every argument against `SAFE_ALIAS_RE`, `SAFE_PATH_RE`, `SAFE_SERVICE_RE`, or `SAFE_TOKEN_RE` and quote with `shlex.quote()`.
-2. Confirm the command is strictly read-only with bounded output and check how `build_local_commands()` runs it without a shell when `LOCAL_TRANSPORT=local`.
-3. Add negative tests in `tests/` verifying that unsafe arguments and unknown templates raise `UnsafeCommandError`.
-4. Add the new read-only command to [Operations runbook](operations.md) so operators with locked-down SSH accounts and `authorized_keys` wrappers can update their allowlists.
+1. Add the template to `build_remote_command()` in `src/stackwatch/collectors/ssh.py`. Check every argument against `SAFE_ALIAS_RE`, `SAFE_PATH_RE`, `SAFE_SERVICE_RE`, or `SAFE_TOKEN_RE`, and quote it with `shlex.quote()`. Remember that the remote side runs the string through a login shell.
+2. Keep the output bounded, and check how `build_local_commands()` runs it without a shell when `LOCAL_TRANSPORT=local`.
+3. Add tests that unsafe arguments and unknown templates raise `UnsafeCommandError`.
+4. Add the command to the table in the [operations runbook](operations.md) so operators can update their `authorized_keys` wrappers.
