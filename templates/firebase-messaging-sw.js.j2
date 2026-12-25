@@ -1,0 +1,45 @@
+/* stackWatch same-origin Firebase Cloud Messaging Service Worker
+ * Pinned Firebase Web SDK v10.14.1 (compat) — matches client initialization version.
+ */
+{% if fcm_enabled %}
+importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js");
+importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js");
+
+const firebaseConfig = {{ firebase_config_json|safe }};
+
+if (firebaseConfig && firebaseConfig.projectId && firebaseConfig.messagingSenderId) {
+  firebase.initializeApp(firebaseConfig);
+  const messaging = firebase.messaging();
+
+  messaging.onBackgroundMessage((payload) => {
+    const data = payload.data || {};
+    const title = data.title || "stackWatch Alert";
+    const options = {
+      body: data.body || "Server alert received.",
+      tag: data.tag || "stackwatch-alert",
+      icon: data.icon || "/assets/mohsinaidev-192.png",
+      data: { link: data.link || "/" }
+    };
+    return self.registration.showNotification(title, options);
+  });
+}
+{% endif %}
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetPath = (event.notification.data && event.notification.data.link) || "/";
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ("focus" in client) {
+          client.navigate(targetPath);
+          return client.focus();
+        }
+      }
+      if (clients.openWindow) {
+        return clients.openWindow(targetPath);
+      }
+      return undefined;
+    })
+  );
+});

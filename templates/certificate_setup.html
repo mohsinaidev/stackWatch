@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}HTTPS Setup — stackWatch{% endblock %}
+{% block content %}
+<div class="badge">
+  <span class="dot"></span>
+  HTTPS SETUP
+</div>
+<h1>stackWatch</h1>
+<div class="subtitle">Trust this server's local Root CA to avoid certificate warnings and enable Web Push.</div>
+
+<div class="file-box">
+  <div class="box-label">Origin</div>
+  <div class="checksum">{{ app_origin }}</div>
+  <div class="steps">
+    <h4>iOS / iPhone:</h4>
+    <ol>
+      <li>Install the downloaded root CA profile on your iPhone.</li>
+      <li>Enable full trust in <strong>Settings</strong> &gt; <strong>General</strong> &gt; <strong>About</strong> &gt; <strong>Certificate Trust Settings</strong>.</li>
+      <li>Open <code>{{ app_origin }}</code> in Safari and tap <strong>Share &gt; Add to Home Screen</strong>.</li>
+      <li>Open stackWatch from the Home Screen, sign in, and tap the notification bell.</li>
+    </ol>
+  </div>
+</div>
+
+{% if has_public_ca %}
+<a href="/setup/certificate/ca.crt" class="ca-download-link">
+  <span class="download-btn">
+    <svg class="btn-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="7 10 12 15 17 10" />
+      <line x1="12" y1="15" x2="12" y2="3" />
+    </svg>
+    <span>Download Root CA Certificate (.crt)</span>
+  </span>
+</a>
+{% else %}
+<div class="alert alert-info">
+  No public CA certificate configured in <code>PUBLIC_CA_CERT_FILE</code>.
+</div>
+{% endif %}
+
+<div class="action-row action-row-single">
+  <a href="/" class="secondary-btn">
+    <svg class="btn-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <line x1="19" y1="12" x2="5" y2="12" />
+      <polyline points="12 19 5 12 12 5" />
+    </svg>
+    <span>Back to stackWatch</span>
+  </a>
+</div>
+{% endblock %}
