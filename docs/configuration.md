@@ -52,8 +52,14 @@ The owner's credentials live only in `.env` or the process environment.
 | --- | --- | --- | --- |
 | `STATE_DIRECTORY` | `./state` | Writable directory | Holds `supervisor.lock` and the default database. Validation creates it if needed and writes a temporary probe file |
 | `SQLITE_PATH` | `<STATE_DIRECTORY>/stackwatch.sqlite3` | Writable path | Database file, chmod `0600` on creation |
-| `RETENTION_DAYS` | `30` | `>= 1` | Days to keep observations, logs, Docker events, and resolved incidents |
-| `MAX_STATE_BYTES` | `268435456` | `>= 1048576` | Planned size budget (256 MiB). Parsed but not enforced yet |
+| `RETENTION_DAYS` | `3` | `>= 1` | Hot raw retention window (days) before completed UTC days are archived and deleted |
+| `MAX_STATE_BYTES` | `268435456` | `>= 1048576` | Hard SQLite state budget (256 MiB across main DB, `-wal`, and `-shm`). When reached, raw `normalized_events` writes pause while health probes, in-memory log-rule evaluation, and alerts continue |
+| `ARCHIVE_ENABLED` | `true` | Boolean | Archives expired raw UTC days into `archive_batches` before deleting raw rows |
+| `ARCHIVE_AI_ENABLED` | *(inherits `LLM_ENABLED`)* | Boolean | Runs optional tool-free AI review on bounded deterministic summaries before deleting raw batches; holds raw batches pending confirmation when AI is unavailable |
+| `ARCHIVE_AI_FALLBACK_ORDER` | `codex,antigravity` | Comma-separated (`codex`, `antigravity`/`agy`) | Ordered local CLI fallback chain used for archive summarization |
+| `ARCHIVE_AI_RETRY_INTERVAL_SECONDS` | `21600` | `>= 60` | Delay (seconds, 6 hours by default) between automatic AI retry attempts on pending batches |
+| `ARCHIVE_AI_MAX_RETRIES` | `4` | `>= 1` | Maximum automatic AI retry attempts before waiting solely for manual retry or delete confirmation |
+| `ARCHIVE_GRACE_HOURS` | `24` | `>= 1` | Informational hold window recorded when AI review is unavailable and a review notification is sent |
 
 ## Monitored environments
 
@@ -72,9 +78,17 @@ There are three environment slots: `LOCAL_*`, `PRODUCTION_*`, and `STAGING_*`. D
 | `<ENV>_COMPOSE_FILES` | *(empty)* | Comma-separated Compose files passed with `-f` |
 | `<ENV>_SERVICES` | *(empty)* | Comma-separated services to collect logs from |
 | `<ENV>_HEALTH_URL` | *(empty)* | `http://` or `https://` URL probed every cycle |
+| `<ENV>_EVENT_JOURNAL_PATH` | *(empty)* | Enables durable event replay. Absolute journal path on the monitored host; empty keeps bounded Docker snapshots |
+| `<ENV>_EVENT_JOURNAL_READER` | `/usr/local/libexec/stackwatch-event-journal.py` | Pinned absolute path to the standalone read-only export helper |
 | `<ENV>_AUDIT_SOURCE` | *(empty)* | Path for the `audit_tail` template. Reserved: no collector calls `audit_tail` yet |
 
 An enabled `production` or `staging` slot needs at least one of `<ENV>_HEALTH_URL` or `<ENV>_SSH_HOST_ALIAS`.
+
+Durable replay requires a manually installed host recorder, a matching Compose
+project and a restricted read-only export command. For SSH transport, the alias
+is required even when a health URL is set. Its export byte cap must be at most
+1048576. See [durable event history](event-history.md) for installation, sequence
+cursors, retention limits and verification.
 
 ## Collection and alert rules
 
@@ -85,7 +99,7 @@ The supervisor runs one combined cycle (probes plus SSH collection) and then wai
 | `HTTP_CHECK_INTERVAL_SECONDS` | `30` | `>= 10` | Feeds the wait between cycles, and is the expected probe interval used for uptime gaps |
 | `LOG_CHECK_INTERVAL_SECONDS` | `30` | `>= 10` | Feeds the wait between cycles |
 | `SSH_TIMEOUT_SECONDS` | `15` | `>= 2` | Timeout per command. SSH `ConnectTimeout` is clamped to 2 to 30 seconds |
-| `MAX_LOG_BYTES_PER_BATCH` | `262144` | `>= 1024` | Stdout bytes kept per command. Output is read fully and then truncated, and the result is marked truncated. Stderr has a fixed 32 KiB cap |
+| `MAX_LOG_BYTES_PER_BATCH` | `262144` | `>= 1024` | Stdout bytes kept per command. Output is streamed in 8 KiB chunks and capped while reading so oversized output cannot exhaust memory before truncation; excess bytes are discarded and the result is marked truncated. Stderr has a fixed 32 KiB cap |
 | `MAX_CONCURRENT_CHECKS` | `4` | `>= 1` | Parsed but unused; cycles run sequentially |
 | `HTTP_FAILURE_CONFIRM_THRESHOLD` | `2` | 1 to 10 | Consecutive failed probes before an outage incident opens. Only the last 10 observations are read, so values above 10 never trigger |
 | `RULE_5XX_THRESHOLD` | `5` | `>= 1` | 5xx lines in one log batch for a critical `application_errors` incident |
@@ -102,7 +116,8 @@ The supervisor runs one combined cycle (probes plus SSH collection) and then wai
 | Variable | Default | Constraint | Description |
 | --- | --- | --- | --- |
 | `DEVICE_SUBSCRIPTION_TTL_SECONDS` | *(empty, no expiry)* | `>= 60` when set | Optional expiry for registered device tokens |
-| `MAX_DEVICES` | `10` | `>= 1` | Maximum non-revoked devices. Checked only when a new token registers |
+| `MAX_DEVICES` | `1` | `>= 1` | Maximum active, non-revoked notification devices; includes reactivation. Refreshing an active token does not consume another slot |
+| `ENROLLMENT_AUTO_CLOSE` | `false` | Boolean | Native Gunicorn: persist closure at the device limit, invalidate old sessions, reject non-loopback HTTP and rebind onto laptop loopback. Enable explicitly; see [operations](operations.md#one-device-enrollment-then-laptop-only-access-native-gunicorn) for reopening and container/proxy limits |
 | `FCM_ENABLED` | `false` | Boolean | Turns on FCM push and the browser opt-in |
 | `FIREBASE_PROJECT_ID` | *(empty)* | Required with FCM | Project ID for the browser config and the FCM HTTP v1 URL |
 | `FIREBASE_WEB_API_KEY` | *(empty)* | Required with FCM | Web API key for the browser SDK (public by design) |

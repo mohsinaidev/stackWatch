@@ -1,6 +1,6 @@
 # HTTP API and CLI reference
 
-stackWatch has two CLI commands for setup and a small Flask app for sign-in, Root CA download, and push device registration.
+stackWatch has local setup and enrollment CLI commands and a small Flask app for sign-in, Root CA download, and push device registration.
 
 ## CLI
 
@@ -33,12 +33,27 @@ uv run stackwatch validate-config --env-file .env --require-tls
 
 Exits `0` when valid (warnings go to stdout) and `2` when there are errors (printed to stderr).
 
+### `enrollment status|open|close`
+
+```bash
+uv run stackwatch enrollment status --env-file .env
+uv run stackwatch enrollment close --env-file .env
+uv run stackwatch enrollment open --env-file .env
+```
+
+Requires `ENROLLMENT_AUTO_CLOSE=true`. Reads/updates local SQLite without contacting
+a monitored server; creates the database/schema if missing. Opening requires a free
+active-device slot. Both mutations invalidate older login cookies; native Gunicorn
+applies the listener change. Exits `0` on success, `2` if disabled or opening is refused.
+See the [enrollment runbook](operations.md#one-device-enrollment-then-laptop-only-access-native-gunicorn).
+
 ## Request handling and security headers
 
 Every request goes through `load_request_context` and `apply_security_headers` in `src/web/app.py`.
 
 - Request bodies are limited to `MAX_CONTENT_LENGTH = 262144` bytes (256 KiB).
 - A request whose `Host` is not in `trusted_hosts` gets `400 Bad Request`.
+- Closed automatic enrollment returns `403` for every actual non-loopback peer. Forwarded address headers are ignored. Do not expose a local reverse proxy/tunnel for this mode.
 - For methods other than `GET`, `HEAD`, and `OPTIONS`, an `Origin` header, when present, must use the scheme of `APP_ORIGIN` and a trusted hostname (the port is not compared). `Origin: null` and other origins get `403 Forbidden`. Requests without an `Origin` header are not checked here and rely on the CSRF token.
 - The `sw_session` cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` when `APP_ORIGIN` is HTTPS. It is signed with HMAC-SHA256 using `SESSION_SECRET` and must carry the current `AUTH_CONFIG_VERSION`.
 - Authenticated state-changing requests need the session's CSRF token. `/logout`, `DELETE /api/devices/<id>`, and the test endpoint accept it as the `X-CSRF-Token` header, a `csrf_token` form field, or a `csrf_token` JSON field; `POST /api/devices` accepts the header or the JSON field. A missing or wrong token returns `403` with `{"error": "invalid_csrf_token"}`. `POST /login` has no CSRF token.
@@ -50,6 +65,47 @@ Every request goes through `load_request_context` and `apply_security_headers` i
   - `Content-Security-Policy` with `default-src 'self'`; scripts from `'self'` and `https://www.gstatic.com`; styles from `'self'` and `'unsafe-inline'`; connections to `'self'`, `https://fcmregistrations.googleapis.com`, and `https://firebaseinstallations.googleapis.com`; images from `'self'` and `data:`; and `frame-ancestors 'none'`.
 
 ## Routes
+
+### Daily email delivery evidence
+
+The authenticated `POST /api/v1/notifications/reports/<id>/deliver` uses the
+session and CSRF protections above. A complete SMTP acceptance returns HTTP 200:
+
+```json
+{
+  "ok": true,
+  "status": "smtp_accepted",
+  "message_id": "<unique-reference@stackwatch.invalid>",
+  "smtp_code": 250,
+  "accepted_recipients": 1,
+  "refused_recipients": 0,
+  "inbox_delivery": "unconfirmed"
+}
+```
+
+`smtp_code: 250` is the final SMTP DATA reply, after transmitting the message.
+HTTP 200 is stackWatch's API result; neither code proves inbox placement or reading.
+A partial recipient refusal returns HTTP 400 with `smtp_partially_accepted` and
+both recipient counts. Some recipients already have an accepted submission:
+resending the whole report can duplicate their email. Rejection returns HTTP 400
+with `delivery_failed`. A connection loss during DATA returns HTTP 400 with
+`delivery_unknown`; check the provider using the Message-ID before retrying.
+The ordinary successful QUIT reply (221) is not a delivery acknowledgment.
+
+`GET /api/v1/notifications/reports/<id>` returns `inbox_delivery: unconfirmed`
+and the latest 20 `delivery_attempts`, newest first. Each attempt includes its
+Message-ID, start/completion times, outcome, SMTP code, counts, and redacted
+error detail. A persisted `submission_pending` without completion after a monitor
+crash also requires a provider check before resending. The list endpoint includes
+the report status and `inbox_delivery`; use the detail endpoint for attempt evidence.
+
+New installations and existing SQLite databases receive the additional nullable
+attempt columns on startup. Older attempts and legacy injected test senders have
+null codes/counts; no SMTP reply is invented for them. Existing `smtp_accepted`
+history retains its original meaning. `skipped_disabled` is not an email submission.
+
+SMTP acceptance alone cannot update `inbox_delivery` to confirmed. See the
+[email verification procedure](operations.md#verifying-email-submission-and-receipt).
 
 ### Public
 
@@ -122,8 +178,9 @@ Registers a device, or refreshes the existing one with the same token hash. Need
 - `label` defaults to `"My Phone"` and `platform` to `"web"`.
 - `environments` defaults to the enabled environments (all three if none are enabled). Valid values are `local`, `production`, and `staging`. Unknown values are dropped; if none are left, all three are used.
 - `categories` defaults to all seven. Unknown values are dropped; if none are left, all seven are used.
-- Returns `201 Created` with `{"device": { ... }}` for both a new device and a refresh. A refresh reactivates a revoked device without checking `MAX_DEVICES`.
-- Returns `400` with `{"error": "..."}` if the token is not 20 to 4096 characters, or if a new token would exceed `MAX_DEVICES`.
+- Returns `201 Created` with `{"device": { ... }}` for both a new device and a refresh. New registrations and reactivations enforce `MAX_DEVICES` (default `1`); an active-token refresh uses its existing slot.
+- With `ENROLLMENT_AUTO_CLOSE=true`, successful registration also returns `"enrollment_closed": true` when full, clears the browser cookie and invalidates older sessions. Registration and closure share one transaction. Disabled FCM returns `400` with `{"error":"fcm_disabled"}`. Saving a token is not proof of delivery. Closed enrollment denies LAN requests; fresh authenticated loopback management can still refresh a device subject to the cap.
+- Returns `400` with `{"error": "..."}` if the token is not 20 to 4096 characters, or if a new or reactivated token would exceed `MAX_DEVICES`.
 - Returns `403` with `{"error": "invalid_csrf_token"}` on a CSRF failure.
 
 #### `DELETE /api/devices/<device_id>`
@@ -148,3 +205,14 @@ Sends one test push over FCM HTTP v1. Needs a CSRF token. Each `device_id` is li
   ```
 - `400 Bad Request`: `{"ok": false, "status": "device_not_active" | "fcm_unconfigured" | "failed", ...}`. An unknown ID also returns `device_not_active`. `error_detail` can contain raw exception text, for example from an OAuth error.
 - `429 Too Many Requests`: `{"error": "rate_limited"}`
+
+### Archive review API
+
+All endpoints require an authenticated owner session; `POST` endpoints also require a valid CSRF token (`X-CSRF-Token` header or `csrf_token` field). Push notification delivery never authorizes deletion.
+
+| Method | Path | Auth / CSRF | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/monitoring/archives` | Session | Lists permanent archive batches (supports `environment`, `review_status`, `pending_only=true`, `limit`) alongside current `storage` metrics (`state_bytes`, `max_state_bytes`, `storage_pressure`, `pending_confirmation_count`) |
+| `GET` | `/api/v1/monitoring/archives/<batch_id>` | Session | Returns one archive batch with its deterministic facts, redacted examples, AI review (if any), and raw deletion state |
+| `POST` | `/api/v1/monitoring/archives/<batch_id>/retry-ai` | Session + CSRF | Retries tool-free AI review through the configured `codex` / `antigravity` fallback chain; deletes the batch's raw rows if review succeeds |
+| `POST` | `/api/v1/monitoring/archives/<batch_id>/confirm-delete` | Session + CSRF | Explicitly approves deleting that batch's raw rows without AI analysis, setting `review_status = "approved_without_ai"` while keeping the deterministic archive permanently |
