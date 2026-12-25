@@ -1,7 +1,7 @@
 # ADR 0003: Allowlisted SSH and local Docker command templates
 
 - Status: Accepted
-- Scope: `src/stackwatch/collectors/ssh.py`, `src/stackwatch/core/config.py`
+- Scope: `src/collectors/ssh.py`, `src/core/config.py`
 
 ## Context
 

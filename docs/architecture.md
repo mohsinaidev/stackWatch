@@ -4,26 +4,29 @@ stackWatch is a small Python service that runs on one host. It watches local Doc
 
 ## Package layout
 
-Code lives under `src/stackwatch/`:
+Code lives under `src/`:
 
 | Package / module | What it does |
 | --- | --- |
-| `stackwatch.cli` | Operator CLI (`hash-password`, `validate-config`); makes no network calls |
-| `stackwatch.wsgi` | Gunicorn entry point (`get_app()`), which loads `./.env` |
-| `stackwatch.core.config` | `.env` loading, typed `Settings`, identifier regexes, trusted host and origin checks, and `validate_settings()` |
-| `stackwatch.core.auth` | Single-owner auth: `scrypt` password check, HMAC-SHA256 cookies, login throttling, CSRF |
-| `stackwatch.core.redactor` | ANSI stripping, pattern-based secret scrubbing, truncation, HTML escaping, UTC ISO-8601 helpers |
-| `stackwatch.storage.db` | SQLite wrapper (WAL, `BEGIN IMMEDIATE`), schema setup, and retention pruning |
-| `stackwatch.collectors.ssh` | Builds and runs the seven read-only command templates over SSH or the local Docker CLI |
-| `stackwatch.collectors.availability` | HTTP health probes and uptime math that accounts for gaps |
-| `stackwatch.collectors.docker_logs` | Docker event snapshots with cursors, incremental Compose log reads, disk and memory parsing, deployment tracking |
-| `stackwatch.monitoring.rules` | `RuleEngine`: maps signals to incidents, groups repeats, applies cooldowns, resolves, and queues outbox rows |
-| `stackwatch.monitoring.supervisor` | `ProcessLock` (`flock`) and the background polling loop (`MonitoringSupervisor`) |
-| `stackwatch.notifications.devices` | Device token registry with environment and category scopes, expiry, and revocation |
-| `stackwatch.notifications.fcm` | FCM HTTP v1 sender (`google-auth`) and the outbox retry loop |
-| `stackwatch.notifications.email_report` | Daily HTML and plain-text report, built once per day, and SMTP attempt tracking |
-| `stackwatch.ai.investigator` | Optional triage through a local `agy` or `codex` CLI, run after pushes |
-| `stackwatch.web.app` | Flask UI (sign-in, bell opt-in, CA download) and the device JSON API |
+| `src.cli` | Operator CLI (`hash-password`, `validate-config`); makes no network calls |
+| `src.wsgi` | Gunicorn entry point (`get_app()`), which loads `./.env` |
+| `src.core.config` | `.env` loading, typed `Settings`, identifier regexes, trusted host and origin checks, and `validate_settings()` |
+| `src.core.auth` | Single-owner auth package: `PasswordHasher` (`scrypt`), `LoginThrottle`, `SessionSigner` (HMAC-SHA256 cookies), `CSRFProtector`, and `AuthManager` |
+| `src.core.redactor` | ANSI stripping, pattern-based secret scrubbing, truncation, HTML escaping, UTC ISO-8601 helpers |
+| `src.storage.db` | SQLite wrapper (WAL, `BEGIN IMMEDIATE`), schema setup, and retention pruning |
+| `src.collectors.ssh` | Builds and runs the seven read-only command templates over SSH or the local Docker CLI |
+| `src.collectors.availability` | HTTP health probes and uptime math that accounts for gaps |
+| `src.collectors.docker_logs` | Docker event snapshots with cursors, incremental Compose log reads, disk and memory parsing, deployment tracking |
+| `src.monitoring.rules` | `RuleEngine`: maps signals to incidents, groups repeats, applies cooldowns, resolves, and queues outbox rows |
+| `src.monitoring.supervisor` | `ProcessLock` (`flock`) and the background polling loop (`MonitoringSupervisor`) |
+| `src.ai.investigator` | Optional triage through a local `agy` or `codex` CLI, run after pushes |
+| `src.web.app` | Slim Flask application factory (`create_app`) wiring services, security middleware, and Blueprints |
+| `src.web.extensions` | `ServiceContainer`, `RateLimiter`, and `build_services()` / `get_services()` helpers |
+| `src.web.middleware` | `SecurityMiddleware`: trusted host/origin enforcement, stateless session loading, and CSP/security headers |
+| `src.web.security` | `SessionCookieHelper`, `login_required`, `csrf_required`, and authenticated `MethodView` base classes |
+| `src.web.services` | Notification services: `fcm_token` (`DeviceManager`, `FCMTokenService`), `firebase_client` (`FCMHttpV1Transport`, `FirebaseClientService`), `notification` (`PushDeliveryService`, `NotificationService`), and `email_report` (`DailyReportService`) |
+| `src.web.urls` | Single URL registry defining and mounting all web and JSON API Flask Blueprints |
+| `src.web.api.v1` | Versioned web & JSON API package (`views/`, `serializers/`) using Flask `MethodView` |
 
 ## Process and concurrency model
 
@@ -154,6 +157,6 @@ For Docker events, `collect_docker_events()` sets `gap_detected = 1` on the curs
 
 ## Secret redaction
 
-`stackwatch.core.redactor.redact_text()` runs on normalized log lines, Docker event excerpts, incident titles, push bodies, and the AI triage context. It strips ANSI escapes and other control bytes; replaces PEM private keys, `Authorization: Bearer` headers, bare bearer tokens, URL credentials (`scheme://user:pass@host`), common `key=value` secret fields, JWTs, and common token prefixes (`sk-`, `AIza`, `gh[pousr]_`, `AKIA`); and truncates long strings with a `...[TRUNCATED]` marker.
+`src.core.redactor.redact_text()` runs on normalized log lines, Docker event excerpts, incident titles, push bodies, and the AI triage context. It strips ANSI escapes and other control bytes; replaces PEM private keys, `Authorization: Bearer` headers, bare bearer tokens, URL credentials (`scheme://user:pass@host`), common `key=value` secret fields, JWTs, and common token prefixes (`sk-`, `AIza`, `gh[pousr]_`, `AKIA`); and truncates long strings with a `...[TRUNCATED]` marker.
 
 It is pattern based, so it will miss secrets that do not match a known shape. The incident `evidence` JSON is stored as built by each rule, and some fields, such as the raw collector error text on `monitor_health` incidents, are not passed through the redactor.

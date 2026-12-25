@@ -1,6 +1,6 @@
 # Configuration reference
 
-Settings come from process environment variables, with a `.env` file as the fallback (`src/stackwatch/core/config.py`). When a variable is set in both places, the process environment wins. `stackwatch.wsgi.get_app()`, `gunicorn.conf.py`, and the CLI read `./.env` relative to the working directory; calling `create_app()` directly loads no file unless you pass `env_file`. The parser handles plain `KEY=value` lines; it does not support `export` or inline comments.
+Settings come from process environment variables, with a `.env` file as the fallback (`src/core/config.py`). When a variable is set in both places, the process environment wins. `src.wsgi.get_app()`, `gunicorn.conf.py`, and the CLI read `./.env` relative to the working directory; calling `create_app()` directly loads no file unless you pass `env_file`. The parser handles plain `KEY=value` lines; it does not support `export` or inline comments.
 
 Startup refuses to run with a bad configuration. Numbers that do not parse or are below their minimum raise `ValueError` in `load_settings()`. Everything else is checked by `validate_settings()`, and `create_app()` raises `RuntimeError` if it reports errors. Run `uv run stackwatch validate-config --env-file .env --require-tls` (or `make validate`) before starting the server.
 

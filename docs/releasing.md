@@ -19,7 +19,7 @@ PRs opened with the default `GITHUB_TOKEN` do not trigger `pull_request` workflo
    - `CHANGELOG.md`
    - `.release-please-manifest.json` (last released version)
    - `pyproject.toml` (`[project].version`)
-   - `src/stackwatch/__init__.py` (`__version__`, marked with `# x-release-please-version`)
+   - `src/__init__.py` (`__version__`, marked with `# x-release-please-version`)
    - `uv.lock` (the `stackwatch` package version)
 2. When you merge the Release PR, the same workflow:
    - tags the merge commit `vX.Y.Z` and publishes the GitHub Release with the generated notes;
