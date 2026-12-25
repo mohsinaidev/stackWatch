@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import os
+import re
+import selectors
 import shlex
 import signal
 import subprocess
@@ -8,9 +11,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
+from typing import IO
 
 from config.settings import SAFE_ALIAS_RE, SAFE_PATH_RE, SAFE_SERVICE_RE, EnvironmentTarget
 from src.core.redactor import to_utc_iso, utc_now
+
+MAX_STDERR_BYTES = 32768
+READ_CHUNK_BYTES = 8192
 
 
 class UnsafeCommandError(ValueError):
@@ -40,6 +47,11 @@ def validate_environment_for_ssh(environment: EnvironmentTarget) -> None:
         raise UnsafeCommandError(f"Invalid compose directory for {environment.name!r}")
     if environment.compose_project and not SAFE_ALIAS_RE.match(environment.compose_project):
         raise UnsafeCommandError(f"Invalid compose project for {environment.name!r}")
+    if environment.event_journal_path and (
+        not SAFE_PATH_RE.fullmatch(environment.event_journal_path)
+        or not SAFE_PATH_RE.fullmatch(environment.event_journal_reader)
+    ):
+        raise UnsafeCommandError("Event journal paths must be absolute safe paths")
     for service in environment.services:
         if not SAFE_SERVICE_RE.match(service):
             raise UnsafeCommandError(f"Invalid service name: {service!r}")
@@ -62,6 +74,9 @@ def build_remote_command(
     *,
     service: str | None = None,
     since_iso: str | None = None,
+    until_iso: str | None = None,
+    journal_cursor: str = "",
+    max_bytes: int = 262144,
     tail_lines: int = 200,
 ) -> str:
     validate_environment_for_ssh(environment)
@@ -78,15 +93,40 @@ def build_remote_command(
 
     if template_name == "clock_check":
         return "date -u +%s"
+    if template_name == "event_journal":
+        if not environment.event_journal_path or not environment.compose_project:
+            raise UnsafeCommandError("Event journal path and Compose project are required")
+        if journal_cursor and not re.fullmatch(r"[a-f0-9]{32}:[0-9]{1,20}", journal_cursor):
+            raise UnsafeCommandError("Invalid event journal cursor")
+        if not 1024 <= max_bytes <= 1048576:
+            raise UnsafeCommandError("Invalid event journal output cap")
+        return shlex.join(
+            [
+                "python3",
+                environment.event_journal_reader,
+                "read",
+                "--path",
+                environment.event_journal_path,
+                "--project",
+                environment.compose_project,
+                "--after",
+                journal_cursor,
+                "--max-bytes",
+                str(max_bytes),
+            ]
+        )
     if template_name == "compose_ps":
-        return f"{_compose_prefix(environment)} ps --format json"
+        return f"{_compose_prefix(environment)} ps --all --format json"
     if template_name == "compose_logs":
         if not service:
             raise UnsafeCommandError("compose_logs requires a configured service name.")
         since_part = f" --since {shlex.quote(since_iso)}" if since_iso else ""
+        until_part = f" --until {shlex.quote(until_iso)}" if until_iso else ""
+        # A line tail would silently discard the beginning of an offline backlog.
+        tail = "all" if since_iso and until_iso else str(tail_bounded)
         return (
             f"{_compose_prefix(environment)} logs --no-color --no-log-prefix --timestamps "
-            f"--tail {tail_bounded}{since_part} {shlex.quote(service)}"
+            f"--tail {tail}{since_part}{until_part} {shlex.quote(service)}"
         )
     if template_name == "docker_events_snapshot":
         since_argument = shlex.quote(since_iso or "5m")
@@ -174,11 +214,16 @@ class SSHCollector:
         *,
         service: str | None = None,
         since_iso: str | None = None,
+        until_iso: str | None = None,
+        journal_cursor: str = "",
         tail_lines: int = 200,
     ) -> SSHCommandResult:
         arguments: dict[str, object] = {
             "service": service,
             "since_iso": since_iso,
+            "until_iso": until_iso,
+            "journal_cursor": journal_cursor,
+            "max_bytes": self.max_output_bytes,
             "tail_lines": tail_lines,
         }
         if environment.transport == "local":
@@ -189,6 +234,9 @@ class SSHCollector:
                 template_name,
                 service=service,
                 since_iso=since_iso,
+                until_iso=until_iso,
+                journal_cursor=journal_cursor,
+                max_bytes=self.max_output_bytes,
                 tail_lines=tail_lines,
             )
             commands = [build_ssh_argv(environment, remote_command, self.timeout_seconds)]
@@ -218,6 +266,9 @@ class SSHCollector:
             truncated = any(result[4] for result in results)
             if len(stdout.encode("utf-8")) > self.max_output_bytes:
                 stdout = stdout.encode("utf-8")[: self.max_output_bytes].decode("utf-8", errors="replace")
+                truncated = True
+            if len(stderr.encode("utf-8")) > MAX_STDERR_BYTES:
+                stderr = stderr.encode("utf-8")[:MAX_STDERR_BYTES].decode("utf-8", errors="replace")
                 truncated = True
 
         finished = self.clock()
@@ -254,30 +305,98 @@ class SSHCollector:
             shell=False,
             start_new_session=True,
         )
+        stdout_limit = max(0, self.max_output_bytes)
+        stderr_limit = MAX_STDERR_BYTES
+        stdout_buf = bytearray()
+        stderr_buf = bytearray()
         timed_out = False
+        truncated = False
+        deadline = time.monotonic() + max(0.0, float(self.timeout_seconds))
+
         try:
-            stdout_bytes, stderr_bytes = process.communicate(timeout=self.timeout_seconds)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            self._terminate_process_group(process)
-            stdout_bytes, stderr_bytes = process.communicate(timeout=3)
+            with selectors.DefaultSelector() as selector:
+                active_streams: dict[int, tuple[IO[bytes], bytearray, int]] = {}
+                for stream, buf, limit in (
+                    (process.stdout, stdout_buf, stdout_limit),
+                    (process.stderr, stderr_buf, stderr_limit),
+                ):
+                    if stream is not None:
+                        fd = stream.fileno()
+                        os.set_blocking(fd, False)
+                        selector.register(fd, selectors.EVENT_READ)
+                        active_streams[fd] = (stream, buf, limit)
+
+                while active_streams:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+
+                    ready = selector.select(timeout=remaining)
+                    if not ready:
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            break
+                        continue
+
+                    for key, _ in ready:
+                        fd = key.fd
+                        stream, buf, limit = active_streams[fd]
+                        try:
+                            chunk = os.read(fd, READ_CHUNK_BYTES)
+                        except BlockingIOError:
+                            continue
+                        except OSError:
+                            chunk = b""
+
+                        if not chunk:
+                            selector.unregister(fd)
+                            active_streams.pop(fd, None)
+                            with contextlib.suppress(OSError):
+                                stream.close()
+                            continue
+
+                        space_left = limit - len(buf)
+                        if space_left > 0:
+                            if len(chunk) > space_left:
+                                buf.extend(chunk[:space_left])
+                                truncated = True
+                            else:
+                                buf.extend(chunk)
+                        else:
+                            truncated = True
+
+            if not timed_out and process.poll() is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                else:
+                    try:
+                        process.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+
+            if timed_out:
+                self._close_pipes(process)
+                self._terminate_process_group(process)
         except BaseException:
+            self._close_pipes(process)
             self._terminate_process_group(process)
             raise
+        finally:
+            self._close_pipes(process)
 
-        stderr_bytes = stderr_bytes or b""
-        truncated = False
-        if len(stdout_bytes) > self.max_output_bytes:
-            stdout_bytes = stdout_bytes[: self.max_output_bytes]
-            truncated = True
-        if len(stderr_bytes) > 32768:
-            stderr_bytes = stderr_bytes[:32768]
-            truncated = True
-
-        stdout = stdout_bytes.decode("utf-8", errors="replace")
-        stderr = stderr_bytes.decode("utf-8", errors="replace")
+        stdout = stdout_buf.decode("utf-8", errors="replace")
+        stderr = stderr_buf.decode("utf-8", errors="replace")
         exit_code = -1 if timed_out else (process.returncode if process.returncode is not None else -1)
         return exit_code, stdout, stderr, timed_out, truncated
+
+    @staticmethod
+    def _close_pipes(process: subprocess.Popen[bytes]) -> None:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
 
     @staticmethod
     def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
@@ -288,7 +407,12 @@ class SSHCollector:
                 process.wait(timeout=1.5)
             except subprocess.TimeoutExpired:
                 os.killpg(process_group_id, signal.SIGKILL)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=1.5)
         except ProcessLookupError:
-            pass
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=1.5)
         except OSError:
             process.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=1.5)
