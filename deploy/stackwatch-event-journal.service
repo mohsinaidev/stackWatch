@@ -1,0 +1,23 @@
+[Unit]
+Description=stackWatch durable Docker event journal
+After=docker.service
+
+[Service]
+Type=simple
+User=stackwatch-events
+Group=stackwatch-events
+StateDirectory=stackwatch-events
+StateDirectoryMode=0750
+# Operator must replace both placeholders before installing/enabling this unit.
+ExecStart=/usr/bin/python3 /usr/local/libexec/stackwatch-event-journal.py capture --path /var/lib/stackwatch-events/events.sqlite3 --project <COMPOSE_PROJECT> --socket <READ_ONLY_DOCKER_SOCKET> --max-records 100000
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

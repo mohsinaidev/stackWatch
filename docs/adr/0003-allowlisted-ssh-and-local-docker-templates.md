@@ -23,3 +23,11 @@ All server data comes from seven read-only command templates defined in one plac
 - The commands are read-only, but the account running them needs Docker access, which is root-equivalent. That has to be limited on the server with `authorized_keys` options and a forced-command wrapper, or with a read-only Docker socket proxy. See the operations runbook.
 - The local AI CLI, when enabled, runs on the monitor host with its own tools. What it can read is governed by its vendor sandbox, not by these templates.
 - A new diagnostic means a code change with tests in `ssh.py`, not a shell command in `.env`.
+
+## Extension: durable event journal
+
+The optional `event_journal` read template is the eighth template. Its pinned
+helper, journal/project and bounded UUID/sequence arguments follow the same
+read-only SSH policy. The separate host recorder is installed manually and writes
+only its own local journal; it is never installed or started through the laptop
+collector. See [durable event history](../event-history.md).

@@ -23,3 +23,12 @@ Login credentials live only in `.env` or the process environment.
 - There is no way to revoke one session on the server. Logout deletes the cookie in that browser only; a copied cookie stays valid until it expires (12 hours by default) or the version changes.
 - Login throttling is kept in memory, which works because there is exactly one worker, and it resets on restart.
 - Multiple users and roles are out of scope.
+
+## Enrollment extension
+
+Automatic enrollment closure (`ENROLLMENT_AUTO_CLOSE=true`) adds one optional SQLite
+policy row with a session generation. Cookie versions combine `AUTH_CONFIG_VERSION`
+with that generation, so closure or explicit reopening invalidates older cookies
+without a restart. There is still no per-session table; owner credentials remain in
+environment configuration. Domain user/role records now exist for metadata, and are
+not login principals. See [operations](../operations.md#one-device-enrollment-then-laptop-only-access-native-gunicorn).

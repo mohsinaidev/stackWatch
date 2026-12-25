@@ -24,6 +24,7 @@ class AuthManager:
         throttle: LoginThrottle | None = None,
         signer: SessionSigner | None = None,
         csrf: CSRFProtector | None = None,
+        version_provider: Callable[[], str] | None = None,
     ) -> None:
         self.settings = settings
         self.clock = clock
@@ -41,6 +42,18 @@ class AuthManager:
             clock=clock,
         )
         self.csrf = csrf or CSRFProtector()
+        self._version_provider = version_provider
+
+    def _current_signer(self) -> SessionSigner:
+        if self._version_provider is None:
+            return self.signer
+        return SessionSigner(
+            secret=self.settings.session_secret,
+            expected_username=self.settings.admin_username,
+            expected_version=self._version_provider(),
+            ttl_seconds=self.settings.session_ttl_seconds,
+            clock=self.clock,
+        )
 
     def is_throttled(self, client_key: str) -> bool:
         return self.throttle.is_throttled(client_key)
@@ -63,15 +76,16 @@ class AuthManager:
             return False, None, None, "Invalid username or password."
 
         self.throttle.clear(client_key)
-        record = self.signer.create_record(
+        signer = self._current_signer()
+        record = signer.create_record(
             username=self.settings.admin_username,
             csrf_token=self.csrf.generate_token(),
             now=now,
         )
-        return True, self.signer.sign(record), record, "Authenticated."
+        return True, signer.sign(record), record, "Authenticated."
 
     def validate_session(self, signed_cookie: str | None) -> SessionRecord | None:
-        return self.signer.validate(signed_cookie)
+        return self._current_signer().validate(signed_cookie)
 
     @staticmethod
     def verify_csrf(session: SessionRecord, submitted_token: str | None) -> bool:

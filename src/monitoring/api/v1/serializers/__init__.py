@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from src.monitoring.api.v1.serializers.archive import (
+    ArchiveBatchSerializer,
+    ArchiveStorageSerializer,
+)
 from src.monitoring.api.v1.serializers.event import (
     EventCreateSerializer,
     EventDefinitionSerializer,
@@ -15,6 +19,8 @@ from src.monitoring.api.v1.serializers.uptime import (
 )
 
 __all__ = [
+    "ArchiveBatchSerializer",
+    "ArchiveStorageSerializer",
     "EventCreateSerializer",
     "EventDefinitionSerializer",
     "EventSerializer",

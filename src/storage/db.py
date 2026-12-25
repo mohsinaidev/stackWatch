@@ -12,6 +12,7 @@ from typing import Any
 from src.core.redactor import to_utc_iso
 
 SCHEMA_SQL = """
+PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
@@ -260,8 +261,14 @@ CREATE TABLE IF NOT EXISTS report_attempts (
     report_run_id INTEGER NOT NULL REFERENCES report_runs(id) ON DELETE CASCADE,
     attempted_at TEXT NOT NULL,
     outcome TEXT NOT NULL,
-    error_detail TEXT
+    error_detail TEXT,
+    message_id TEXT,
+    smtp_code INTEGER,
+    accepted_recipients INTEGER,
+    refused_recipients INTEGER,
+    completed_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_report_attempts_run ON report_attempts(report_run_id, id);
 
 CREATE TABLE IF NOT EXISTS worker_heartbeats (
     worker_name TEXT PRIMARY KEY,
@@ -285,6 +292,35 @@ CREATE TABLE IF NOT EXISTS llm_investigations (
     result_json TEXT NOT NULL,
     error_detail TEXT
 );
+
+CREATE TABLE IF NOT EXISTS archive_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_key TEXT UNIQUE NOT NULL,
+    environment TEXT NOT NULL,
+    period_start_utc TEXT NOT NULL,
+    period_end_utc TEXT NOT NULL,
+    services_json TEXT NOT NULL,
+    facts_json TEXT NOT NULL,
+    examples_json TEXT NOT NULL,
+    ai_review_json TEXT,
+    ai_provider TEXT,
+    ai_error_class TEXT,
+    ai_error_detail TEXT,
+    ai_attempts INTEGER NOT NULL DEFAULT 0,
+    last_ai_attempt_at TEXT,
+    review_status TEXT NOT NULL DEFAULT 'deterministic_only',
+    hold_until_utc TEXT,
+    notification_sent_at TEXT,
+    approved_without_ai_at TEXT,
+    raw_deleted_at TEXT,
+    deleted_counts_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_archive_env_period
+    ON archive_batches(environment, period_start_utc, period_end_utc);
+CREATE INDEX IF NOT EXISTS idx_archive_review_status
+    ON archive_batches(review_status, raw_deleted_at);
 """
 
 
@@ -312,6 +348,18 @@ class Database:
                 connection.execute(
                     "ALTER TABLE devices ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE SET NULL"
                 )
+            attempt_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(report_attempts)").fetchall()
+            }
+            for name, kind in (
+                ("message_id", "TEXT"),
+                ("smtp_code", "INTEGER"),
+                ("accepted_recipients", "INTEGER"),
+                ("refused_recipients", "INTEGER"),
+                ("completed_at", "TEXT"),
+            ):
+                if name not in attempt_columns:
+                    connection.execute(f"ALTER TABLE report_attempts ADD COLUMN {name} {kind}")
         finally:
             connection.close()
         self.seed_catalog()
@@ -362,6 +410,71 @@ class Database:
     def table_names(self) -> list[str]:
         rows = self.fetch_all("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
         return [row["name"] for row in rows]
+
+    def state_bytes(self) -> int:
+        total = 0
+        for candidate in (
+            self.path,
+            Path(f"{self.path}-wal"),
+            Path(f"{self.path}-shm"),
+        ):
+            with suppress(OSError):
+                if candidate.is_file():
+                    total += candidate.stat().st_size
+        return total
+
+    def reclaim_space(self, pages: int = 64) -> None:
+        connection = self.connect()
+        try:
+            row = connection.execute("PRAGMA auto_vacuum;").fetchone()
+            if row is not None and int(row[0]) == 2:
+                connection.execute(f"PRAGMA incremental_vacuum({max(1, int(pages))});")
+        finally:
+            connection.close()
+
+    def delete_raw_period(
+        self,
+        environment: str,
+        period_start_utc: str,
+        period_end_utc: str,
+    ) -> dict[str, int]:
+        with self.transaction() as connection:
+            deleted_availability = connection.execute(
+                """
+                DELETE FROM availability_observations
+                WHERE environment = ? AND observed_at >= ? AND observed_at < ?
+                """,
+                (environment, period_start_utc, period_end_utc),
+            ).rowcount
+            deleted_events = connection.execute(
+                """
+                DELETE FROM normalized_events
+                WHERE environment = ? AND observed_at >= ? AND observed_at < ?
+                """,
+                (environment, period_start_utc, period_end_utc),
+            ).rowcount
+            deleted_docker_events = connection.execute(
+                """
+                DELETE FROM docker_events
+                WHERE environment = ? AND observed_at >= ? AND observed_at < ?
+                """,
+                (environment, period_start_utc, period_end_utc),
+            ).rowcount
+            deleted_incidents = connection.execute(
+                """
+                DELETE FROM incidents
+                WHERE environment = ? AND status = 'resolved'
+                  AND resolved_at >= ? AND resolved_at < ?
+                """,
+                (environment, period_start_utc, period_end_utc),
+            ).rowcount
+        self.reclaim_space()
+        return {
+            "availability_observations": deleted_availability,
+            "normalized_events": deleted_events,
+            "docker_events": deleted_docker_events,
+            "resolved_incidents": deleted_incidents,
+        }
 
     def prune_retention(self, retention_days: int, now: datetime | None = None) -> dict[str, int]:
         reference_time = now or datetime.now(UTC)
