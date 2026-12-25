@@ -54,6 +54,47 @@
 
 <div id="pushStatusBanner" class="alert alert-info hidden push-status" role="status"></div>
 
+{% if pending_archives or storage_status.storage_pressure %}
+<div class="file-box archive-review-box" id="archiveReviewBox">
+  <div class="status-row">
+    <span class="box-label status-label">Archive Review</span>
+    <span class="status-pill status-pill-warn">
+      {{ pending_archives|length }} pending
+    </span>
+  </div>
+  {% if storage_status.storage_pressure %}
+  <p class="panel-note archive-warn-note">
+    Storage cap reached. Raw log persistence is paused while health checks and alerts continue.
+  </p>
+  {% endif %}
+  {% for batch in pending_archives %}
+  <div class="archive-item">
+    <div class="archive-item-head">
+      <strong>{{ batch.environment }}</strong>
+      <span>{{ batch.period_start_utc[:10] }}</span>
+    </div>
+    <p class="panel-note">
+      AI review failed ({{ batch.ai_error_class or 'unavailable' }}). Deterministic facts are saved; raw data is held for review.
+    </p>
+    <div class="action-row">
+      <button
+        type="button"
+        class="secondary-btn js-archive-retry"
+        data-id="{{ batch.id }}"
+        data-csrf="{{ csrf_token }}"
+      >Retry AI</button>
+      <button
+        type="button"
+        class="secondary-btn secondary-btn-danger js-archive-confirm-delete"
+        data-id="{{ batch.id }}"
+        data-csrf="{{ csrf_token }}"
+      >Delete Raw</button>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
 <details class="instructions-details">
   <summary class="instructions-summary">Setup tips for iPhone / Desktop</summary>
   <div class="instructions-content">
