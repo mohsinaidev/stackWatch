@@ -505,3 +505,33 @@ h1 {
   display: inline;
   margin: 0;
 }
+
+.status-pill-warn {
+  color: #d29922;
+  background-color: rgba(210, 153, 34, 0.14);
+  border: 1px solid rgba(210, 153, 34, 0.4);
+}
+
+.archive-review-box {
+  margin-top: 16px;
+}
+
+.archive-warn-note {
+  color: #d29922;
+  margin-bottom: 10px;
+}
+
+.archive-item {
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid #21262d;
+}
+
+.archive-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #f0f6fc;
+  margin-bottom: 4px;
+}

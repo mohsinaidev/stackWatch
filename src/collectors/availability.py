@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -146,8 +147,29 @@ class AvailabilityCollector:
         period_end: datetime,
         expected_interval_seconds: int = 60,
         confirm_threshold: int = 2,
+        include_archives: bool = True,
     ) -> dict[str, Any]:
         total_seconds = max(1.0, (period_end - period_start).total_seconds())
+        if include_archives:
+            archived_rows = self.db.fetch_all(
+                """
+                SELECT period_start_utc, period_end_utc, facts_json
+                FROM archive_batches
+                WHERE environment = ? AND raw_deleted_at IS NOT NULL
+                  AND period_end_utc > ? AND period_start_utc < ?
+                ORDER BY period_start_utc ASC
+                """,
+                (environment, to_utc_iso(period_start), to_utc_iso(period_end)),
+            )
+            if archived_rows:
+                return self._compute_with_archives(
+                    environment=environment,
+                    period_start=period_start,
+                    period_end=period_end,
+                    archived_rows=archived_rows,
+                    expected_interval_seconds=expected_interval_seconds,
+                    confirm_threshold=confirm_threshold,
+                )
         rows = self.db.fetch_all(
             """
             SELECT * FROM availability_observations
@@ -288,4 +310,111 @@ class AvailabilityCollector:
             "sampling_uncertainty_seconds": expected_interval_seconds,
             "outage_intervals": outages,
             "observation_count": len(rows),
+        }
+
+    def _compute_with_archives(
+        self,
+        *,
+        environment: str,
+        period_start: datetime,
+        period_end: datetime,
+        archived_rows: list[dict[str, Any]],
+        expected_interval_seconds: int,
+        confirm_threshold: int,
+    ) -> dict[str, Any]:
+        total_seconds = max(1.0, (period_end - period_start).total_seconds())
+        healthy_seconds = 0.0
+        unplanned_down_seconds = 0.0
+        maintenance_seconds = 0.0
+        local_network_uncertain_seconds = 0.0
+        unknown_seconds = 0.0
+        observation_count = 0
+        outages: list[dict[str, Any]] = []
+
+        cursor = period_start
+        for archive_row in archived_rows:
+            batch_start = parse_utc_iso(str(archive_row["period_start_utc"]))
+            batch_end = parse_utc_iso(str(archive_row["period_end_utc"]))
+            overlap_start = max(cursor, batch_start)
+            overlap_end = min(period_end, batch_end)
+            if overlap_end <= overlap_start:
+                continue
+
+            if overlap_start > cursor:
+                live_gap = self.compute_uptime_summary(
+                    environment,
+                    period_start=cursor,
+                    period_end=overlap_start,
+                    expected_interval_seconds=expected_interval_seconds,
+                    confirm_threshold=confirm_threshold,
+                    include_archives=False,
+                )
+                healthy_seconds += float(live_gap["healthy_seconds"])
+                unplanned_down_seconds += float(live_gap["unplanned_down_seconds"])
+                maintenance_seconds += float(live_gap["maintenance_seconds"])
+                local_network_uncertain_seconds += float(live_gap["local_network_uncertain_seconds"])
+                unknown_seconds += float(live_gap["unknown_seconds"])
+                observation_count += int(live_gap["observation_count"])
+                outages.extend(live_gap["outage_intervals"])
+
+            try:
+                facts = json.loads(str(archive_row["facts_json"]))
+            except json.JSONDecodeError:
+                facts = {}
+            uptime = facts.get("uptime", {}) if isinstance(facts, dict) else {}
+            batch_span = max(1.0, (batch_end - batch_start).total_seconds())
+            scale = min(1.0, (overlap_end - overlap_start).total_seconds() / batch_span)
+
+            healthy_seconds += float(uptime.get("healthy_seconds", 0)) * scale
+            unplanned_down_seconds += float(uptime.get("unplanned_down_seconds", 0)) * scale
+            maintenance_seconds += float(uptime.get("maintenance_seconds", 0)) * scale
+            local_network_uncertain_seconds += float(uptime.get("local_network_uncertain_seconds", 0)) * scale
+            unknown_seconds += float(uptime.get("unknown_seconds", 0)) * scale
+            observation_count += round(int(uptime.get("observation_count", 0)) * scale)
+            for interval in uptime.get("outage_intervals", []):
+                if isinstance(interval, dict):
+                    outages.append(interval)
+
+            cursor = overlap_end
+
+        if cursor < period_end:
+            live_tail = self.compute_uptime_summary(
+                environment,
+                period_start=cursor,
+                period_end=period_end,
+                expected_interval_seconds=expected_interval_seconds,
+                confirm_threshold=confirm_threshold,
+                include_archives=False,
+            )
+            healthy_seconds += float(live_tail["healthy_seconds"])
+            unplanned_down_seconds += float(live_tail["unplanned_down_seconds"])
+            maintenance_seconds += float(live_tail["maintenance_seconds"])
+            local_network_uncertain_seconds += float(live_tail["local_network_uncertain_seconds"])
+            unknown_seconds += float(live_tail["unknown_seconds"])
+            observation_count += int(live_tail["observation_count"])
+            outages.extend(live_tail["outage_intervals"])
+
+        observed_non_maintenance = healthy_seconds + unplanned_down_seconds
+        monitored_total = healthy_seconds + unplanned_down_seconds + maintenance_seconds
+        coverage_pct = round(min(100.0, (monitored_total / total_seconds) * 100.0), 2)
+        uptime_pct = (
+            round((healthy_seconds / observed_non_maintenance) * 100.0, 2)
+            if observed_non_maintenance > 0
+            else None
+        )
+        return {
+            "environment": environment,
+            "period_start_utc": to_utc_iso(period_start),
+            "period_end_utc": to_utc_iso(period_end),
+            "total_seconds": int(total_seconds),
+            "coverage_pct": coverage_pct,
+            "observed_uptime_pct": uptime_pct,
+            "healthy_seconds": int(round(healthy_seconds)),
+            "unplanned_down_seconds": int(round(unplanned_down_seconds)),
+            "maintenance_seconds": int(round(maintenance_seconds)),
+            "local_network_uncertain_seconds": int(round(local_network_uncertain_seconds)),
+            "unknown_seconds": int(round(unknown_seconds)),
+            "sampling_uncertainty_seconds": expected_interval_seconds,
+            "outage_intervals": outages,
+            "observation_count": observation_count,
         }

@@ -10,7 +10,7 @@ from typing import Any, cast
 from flask import current_app
 
 from config.settings import Settings, ValidationReport
-from src.ai.investigator import AgenticInvestigator
+from src.ai.investigator import AgenticInvestigator, ArchiveAISummarizer
 from src.collectors.availability import AvailabilityCollector
 from src.collectors.docker_logs import DockerAndLogCollector
 from src.collectors.ssh import SSHCollector
@@ -26,6 +26,8 @@ from src.notifications.services import (
     NotificationService,
     PushDeliveryService,
 )
+from src.notifications.services.smtp_submission import SMTPSubmission
+from src.storage.archive import RetentionArchiveService
 from src.storage.db import Database
 
 EXTENSION_KEY = "stackwatch"
@@ -63,6 +65,7 @@ class ServiceContainer:
     push: PushDeliveryService
     reports: DailyReportService
     agent: AgenticInvestigator
+    archives: RetentionArchiveService
     supervisor: MonitoringSupervisor
     rate_limiter: RateLimiter
     fcm_tokens: FCMTokenService
@@ -87,13 +90,20 @@ def build_services(
     ssh_runner: Callable[..., dict[str, object]] | None = None,
     http_probe: Callable[..., Any] | None = None,
     fcm_transport: Any | None = None,
-    smtp_sender: Callable[..., None] | None = None,
+    smtp_sender: Callable[..., SMTPSubmission | None] | None = None,
     llm_provider_call: Callable[..., Any] | None = None,
     llm_cli_runner: Callable[..., tuple[int, str, str]] | None = None,
+    archive_ai_provider_call: Callable[..., Any] | None = None,
+    archive_ai_cli_runner: Callable[..., tuple[int, str, str]] | None = None,
+    archive_ai_cli_resolver: Callable[..., list[tuple[str, str]]] | None = None,
 ) -> ServiceContainer:
     database = Database(settings.sqlite_path)
-    auth = AuthManager(settings, clock=clock)
     devices = DeviceManager(database, settings, clock=clock)
+    auth = AuthManager(
+        settings,
+        clock=clock,
+        version_provider=devices.enrollment.session_version if devices.enrollment is not None else None,
+    )
     ssh = SSHCollector(
         timeout_seconds=settings.ssh_timeout_seconds,
         max_output_bytes=settings.max_log_bytes_per_batch,
@@ -116,6 +126,19 @@ def build_services(
         cli_runner=llm_cli_runner,
         clock=clock,
     )
+    archive_summarizer = ArchiveAISummarizer(
+        settings,
+        provider_call=archive_ai_provider_call,
+        cli_runner=archive_ai_cli_runner if archive_ai_cli_runner is not None else llm_cli_runner,
+        cli_resolver=archive_ai_cli_resolver,
+    )
+    archives = RetentionArchiveService(
+        database,
+        settings,
+        availability,
+        summarizer=archive_summarizer,
+        clock=clock,
+    )
     supervisor = MonitoringSupervisor(
         db=database,
         settings=settings,
@@ -125,6 +148,7 @@ def build_services(
         push=push,
         reports=reports,
         agent=agent,
+        archives=archives,
         clock=clock,
     )
     rate_limiter = RateLimiter()
@@ -144,6 +168,7 @@ def build_services(
         push=push,
         reports=reports,
         agent=agent,
+        archives=archives,
         supervisor=supervisor,
         rate_limiter=rate_limiter,
         fcm_tokens=fcm_tokens,

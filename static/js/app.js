@@ -23,4 +23,35 @@
       button.disabled = false;
     });
   });
+
+  document.querySelectorAll(".js-archive-retry").forEach((button) => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      const response = await fetch(`/api/v1/monitoring/archives/${button.dataset.id}/retry-ai`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": button.dataset.csrf || "" }
+      });
+      if (response.ok) {
+        window.location.reload();
+      } else {
+        button.disabled = false;
+      }
+    });
+  });
+
+  document.querySelectorAll(".js-archive-confirm-delete").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (!confirm("Delete this batch's raw logs without AI review? Verified facts stay archived.")) return;
+      button.disabled = true;
+      const response = await fetch(`/api/v1/monitoring/archives/${button.dataset.id}/confirm-delete`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": button.dataset.csrf || "" }
+      });
+      if (response.ok) {
+        window.location.reload();
+      } else {
+        button.disabled = false;
+      }
+    });
+  });
 })();
