@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== stackWatch Setup ==="
+
+# 1. Resolve or install uv
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+if ! command -v uv >/dev/null 2>&1; then
+  if command -v curl >/dev/null 2>&1; then
+    echo "uv not found; installing uv..."
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+  else
+    echo "ERROR: uv is not installed and curl is unavailable. Install uv from https://docs.astral.sh/uv/ and re-run make setup." >&2
+    exit 1
+  fi
+fi
+echo "Using uv: $(command -v uv)"
+
+# 2. Sync runtime and dev dependencies (installs matching Python if needed)
+echo "Syncing dependencies with uv..."
+uv sync --all-groups
+
+# 3. Create required directory structure with safe permissions
+mkdir -p certs credentials state
+chmod 700 certs credentials
+echo "Ensured directories: certs/ (0700), credentials/ (0700), state/"
+
+# 4. Initialize .env only if missing
+NEEDS_PASSWORD=0
+if [ -f .env ]; then
+  chmod 600 .env
+  echo ".env already exists; leaving it untouched."
+else
+  cp .env.example .env
+  chmod 600 .env
+  NEW_SECRET="$(.venv/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
+  .venv/bin/python -c '
+from pathlib import Path
+import sys
+p = Path(".env")
+text = p.read_text(encoding="utf-8")
+old = "SESSION_SECRET=REPLACE_WITH_AT_LEAST_32_RANDOM_CHARACTERS_HEX"
+new = f"SESSION_SECRET={sys.argv[1]}"
+p.write_text(text.replace(old, new, 1), encoding="utf-8")
+' "$NEW_SECRET"
+  chmod 600 .env
+  NEEDS_PASSWORD=1
+  echo "Created .env from .env.example (0600) with a generated SESSION_SECRET."
+fi
+
+# 5. Ensure TLS certificates exist (non-destructive)
+if [ -f certs/server.crt ] && [ -f certs/server.key ]; then
+  echo "TLS certificates already exist in certs/; leaving them untouched."
+else
+  PRIMARY_IP="$(.venv/bin/python -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 1)); print(s.getsockname()[0])" 2>/dev/null || echo "")"
+  if [ -n "$PRIMARY_IP" ]; then
+    HOSTS="localhost 127.0.0.1 stackwatch.local $PRIMARY_IP"
+    echo "Detected primary LAN IP: $PRIMARY_IP"
+  else
+    HOSTS="localhost 127.0.0.1 stackwatch.local"
+    echo "Could not detect primary LAN IP; using localhost, 127.0.0.1, and stackwatch.local."
+  fi
+
+  if command -v mkcert >/dev/null 2>&1; then
+    echo "Generating locally trusted certificates with mkcert for: $HOSTS"
+    # shellcheck disable=SC2086
+    mkcert -cert-file certs/server.crt -key-file certs/server.key $HOSTS
+    chmod 600 certs/server.key
+    CAROOT="$(mkcert -CAROOT 2>/dev/null || echo "")"
+    if [ ! -f certs/ca.crt ] && [ -n "$CAROOT" ] && [ -f "$CAROOT/rootCA.pem" ]; then
+      cp "$CAROOT/rootCA.pem" certs/ca.crt
+      echo "Copied public mkcert Root CA to certs/ca.crt"
+    fi
+  elif command -v openssl >/dev/null 2>&1; then
+    echo "mkcert not found; generating private CA and SAN server cert via scripts/gen_certs.sh..."
+    bash scripts/gen_certs.sh ./certs stackwatch.local "${PRIMARY_IP:-127.0.0.1}"
+  else
+    echo "WARNING: Neither mkcert nor openssl is installed. Install one of them and re-run make setup."
+  fi
+fi
+
+# 6. Check optional tooling
+echo "Checking optional tools:"
+for tool in mkcert openssl node gitleaks docker ssh; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    echo "  [ok] $tool ($(command -v "$tool"))"
+  else
+    echo "  [missing] $tool (optional)"
+  fi
+done
+
+# 7. Validate configuration
+if grep -q "REPLACE_ME_SALT" .env 2>/dev/null || [ "$NEEDS_PASSWORD" -eq 1 ]; then
+  echo ""
+  echo "=== Setup complete (admin password required) ==="
+  echo "Next steps:"
+  echo "  1. Run: uv run stackwatch hash-password"
+  echo "  2. Paste ADMIN_PASSWORD_HASH into .env"
+  echo "  3. Run: make validate && make run"
+else
+  echo "Validating .env configuration..."
+  uv run stackwatch validate-config --env-file .env --require-tls
+  echo ""
+  echo "=== Setup complete! Next step: make run ==="
+fi

@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stackwatch"
+version = "0.2.0"
+description = "Minimal single-owner server monitor with mobile push notifications, Gmail digest, and local CLI agent triage."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=43.0.3",
+    "flask>=3.0.3",
+    "google-auth>=2.35.0",
+    "gunicorn>=23.0.0",
+    "requests>=2.32.3",
+]
+
+[dependency-groups]
+dev = [
+    "bandit[sarif]>=1.7",
+    "mypy>=1.10",
+    "pip-audit>=2.7",
+    "pytest>=8.3.3",
+    "pytest-cov>=5.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+stackwatch = "stackwatch.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/stackwatch"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
