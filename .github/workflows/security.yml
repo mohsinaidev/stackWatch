@@ -37,7 +37,7 @@ jobs:
       - uses: ./.github/actions/setup
 
       - name: Run Bandit SAST
-        run: uv run bandit -r src/ --confidence-level high --severity-level high
+        run: uv run bandit -r config/ src/ --confidence-level high --severity-level high
 
       - name: Audit dependencies
         run: uv run pip-audit --vulnerability-service osv
