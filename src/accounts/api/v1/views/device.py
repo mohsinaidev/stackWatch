@@ -5,12 +5,13 @@ from typing import Any
 from flask import jsonify, request
 
 from config.extensions import get_services
-from config.security import csrf_required
+from config.security import SessionCookieHelper, csrf_required
 from src.accounts.api.v1.serializers.device import (
     DeviceRegistrationSerializer,
     DeviceRevocationSerializer,
     TestNotificationSerializer,
 )
+from src.accounts.services.enrollment import EnrollmentClosedError, is_loopback_peer
 from src.core.api.v1.views.base import GenericAPIView
 from src.notifications.services import DeviceSubscriptionError, RateLimitExceededError
 
@@ -24,13 +25,31 @@ class DeviceCollectionView(GenericAPIView):
 
     @csrf_required
     def post(self) -> Any:
-        fcm_tokens = get_services().fcm_tokens
+        services = get_services()
+        fcm_tokens = services.fcm_tokens
         serializer = self.get_serializer(data=request.get_json(silent=True))
         serializer.is_valid(raise_exception=True)
+        auto_close = services.settings.enrollment_auto_close
+        if auto_close and not services.settings.fcm_enabled:
+            return self.error_response("fcm_disabled", 400)
         try:
-            device = fcm_tokens.register_token(**serializer.validated_data)
+            device = fcm_tokens.register_token(
+                **serializer.validated_data,
+                enroll_and_close=auto_close,
+                allow_closed=is_loopback_peer(request.remote_addr),
+            )
+        except EnrollmentClosedError:
+            return self.error_response("enrollment_closed", 403)
         except DeviceSubscriptionError as exc:
             return self.error_response(str(exc), 400)
+        if auto_close:
+            enrollment = services.devices.enrollment
+            assert enrollment is not None
+            response = jsonify(
+                {"device": self.get_serializer(device).data, "enrollment_closed": enrollment.closed}
+            )
+            response.status_code = 201
+            return SessionCookieHelper.clear_cookie(response)
         return self.serialized_response(device, envelope="device", status_code=201)
 
 
