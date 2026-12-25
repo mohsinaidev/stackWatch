@@ -32,7 +32,7 @@ jobs:
         run: uv run mypy src
 
       - name: Run Python tests
-        run: uv run pytest --cov=stackwatch --cov-report=term-missing -v
+        run: uv run pytest --cov=src --cov-report=term-missing -v
 
       - name: Run Node FCM tests
-        run: node --test tests/fcm_notifications.test.cjs
+        run: node --test src/web/tests/fcm_notifications.test.cjs
