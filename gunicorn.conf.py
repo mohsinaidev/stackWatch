@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from src.core.config import load_dotenv_file
+from config.settings import load_dotenv_file
 
 _env = {**load_dotenv_file(Path(".env")), **os.environ}
 
@@ -22,14 +22,12 @@ if _cert and _key and Path(_cert).is_file() and Path(_key).is_file():
 
 
 def post_worker_init(worker):
-    """Start monitoring once Gunicorn has initialized the Flask application."""
     app = worker.wsgi
     sup = app.extensions["stackwatch"]["supervisor"]
     sup.start()
 
 
 def worker_exit(server, worker):
-    """Gracefully stop supervisor and release the flock lockfile on worker shutdown."""
     app = worker.wsgi
     if app is None:
         return
