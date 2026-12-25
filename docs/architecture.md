@@ -4,29 +4,28 @@ stackWatch is a small Python service that runs on one host. It watches local Doc
 
 ## Package layout
 
-Code lives under `src/`:
+Top-level project configuration lives under `config/` (outside `src/`), and application code lives under `src/`:
 
 | Package / module | What it does |
 | --- | --- |
+| `config.app` | Slim Flask application factory (`create_app`) wiring services, security middleware, and Blueprints |
+| `config.extensions` | `ServiceContainer`, `RateLimiter`, and `build_services()` / `get_services()` helpers |
+| `config.middleware` | `SecurityMiddleware`: trusted host/origin enforcement, stateless session loading, and CSP/security headers |
+| `config.security` | `SessionCookieHelper`, `login_required`, `csrf_required`, and authenticated `MethodView` base classes |
+| `config.settings` | `.env` loading, typed `Settings`, identifier regexes, trusted host and origin checks, and `validate_settings()` |
+| `config.urls` | Single URL registry defining and mounting all web and JSON API Flask Blueprints |
+| `config.wsgi` | Gunicorn entry point (`get_app()`), which loads `./.env` |
 | `src.cli` | Operator CLI (`hash-password`, `validate-config`); makes no network calls |
-| `src.wsgi` | Gunicorn entry point (`get_app()`), which loads `./.env` |
-| `src.core.config` | `.env` loading, typed `Settings`, identifier regexes, trusted host and origin checks, and `validate_settings()` |
-| `src.core.auth` | Single-owner auth package: `PasswordHasher` (`scrypt`), `LoginThrottle`, `SessionSigner` (HMAC-SHA256 cookies), `CSRFProtector`, and `AuthManager` |
-| `src.core.redactor` | ANSI stripping, pattern-based secret scrubbing, truncation, HTML escaping, UTC ISO-8601 helpers |
-| `src.storage.db` | SQLite wrapper (WAL, `BEGIN IMMEDIATE`), schema setup, and retention pruning |
+| `src.core` | Core package: `models` (`BaseModel`, `UUIDModel`, `TimestampModel`, `Environment`), `auth`, `redactor`, `seed`, and `api.v1` (base, home, public views/serializers) |
+| `src.accounts` | Accounts app: `models` (`User`, `Device`) and `api.v1` (auth, user, and device views/serializers) |
+| `src.permissions` | Permissions app: `models` (`Role`) and `api.v1` (role and role-event views/serializers) |
+| `src.notifications` | Notifications app: `models` (`Notification`), `services` (`fcm_token`, `firebase_client`, `notification`, `email_report`), and `api.v1` (notification, outbox, and report views/serializers) |
+| `src.storage.db` | SQLite wrapper (WAL, `BEGIN IMMEDIATE`), schema setup, catalog seeding, and retention pruning |
 | `src.collectors.ssh` | Builds and runs the seven read-only command templates over SSH or the local Docker CLI |
 | `src.collectors.availability` | HTTP health probes and uptime math that accounts for gaps |
 | `src.collectors.docker_logs` | Docker event snapshots with cursors, incremental Compose log reads, disk and memory parsing, deployment tracking |
-| `src.monitoring.rules` | `RuleEngine`: maps signals to incidents, groups repeats, applies cooldowns, resolves, and queues outbox rows |
-| `src.monitoring.supervisor` | `ProcessLock` (`flock`) and the background polling loop (`MonitoringSupervisor`) |
+| `src.monitoring` | Monitoring app: `models` (`Event`, `EventDefinition`, `RoleEvent`), `rules` (`RuleEngine`), `supervisor` (`MonitoringSupervisor`), and `api.v1` (event, incident, and uptime views/serializers) |
 | `src.ai.investigator` | Optional triage through a local `agy` or `codex` CLI, run after pushes |
-| `src.web.app` | Slim Flask application factory (`create_app`) wiring services, security middleware, and Blueprints |
-| `src.web.extensions` | `ServiceContainer`, `RateLimiter`, and `build_services()` / `get_services()` helpers |
-| `src.web.middleware` | `SecurityMiddleware`: trusted host/origin enforcement, stateless session loading, and CSP/security headers |
-| `src.web.security` | `SessionCookieHelper`, `login_required`, `csrf_required`, and authenticated `MethodView` base classes |
-| `src.web.services` | Notification services: `fcm_token` (`DeviceManager`, `FCMTokenService`), `firebase_client` (`FCMHttpV1Transport`, `FirebaseClientService`), `notification` (`PushDeliveryService`, `NotificationService`), and `email_report` (`DailyReportService`) |
-| `src.web.urls` | Single URL registry defining and mounting all web and JSON API Flask Blueprints |
-| `src.web.api.v1` | Versioned web & JSON API package (`views/`, `serializers/`) using Flask `MethodView` |
 
 ## Process and concurrency model
 

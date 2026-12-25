@@ -18,7 +18,7 @@ make validate
 | --- | --- |
 | `make ci` | `ruff format --check`, `ruff check`, `mypy src`, `pytest` with coverage, the Node FCM tests, and `gitleaks` |
 | `make check` | Lint, typecheck, and all tests, without `gitleaks` |
-| `make test` | `uv run pytest --cov=src --cov-report=term-missing -v` and `node --test tests/fcm_notifications.test.cjs` |
+| `make test` | `uv run pytest --cov=config --cov=src --cov-report=term-missing -v` and `node --test tests/fcm_notifications.test.cjs` |
 | `make lint` | `uv run ruff check .` |
 | `make format` | `uv run ruff format .` |
 | `make fix` | `ruff` autofixes |
@@ -44,7 +44,7 @@ Nothing blocks sockets at the test level, so a new test that forgets to inject a
 
 Test files:
 
-- `tests/test_stackwatch.py` and `tests/test_full_coverage.py`: Python tests for auth, CSRF and Host/Origin checks, the SSH command allowlist, timeout cleanup, log cursors, rule grouping and cooldowns, uptime gaps, outbox retries, daily reports, and AI triage fallbacks.
+- `tests/test_stackwatch.py`, `tests/test_full_coverage.py`, `tests/test_web_rigorous.py`, and `tests/test_models.py`: Python tests for auth, CSRF and Host/Origin checks, views/serializers/middleware/services, domain models, the SSH command allowlist, timeout cleanup, log cursors, rule grouping and cooldowns, uptime gaps, outbox retries, daily reports, and AI triage fallbacks.
 - `tests/fcm_notifications.test.cjs`: Node (`node --test`) tests for browser push support checks, service worker registration failures, and foreground and background notification display.
 
 See [VERIFICATION.md](../VERIFICATION.md) for the latest results and for two features whose tests pass but which are not wired up in production.
