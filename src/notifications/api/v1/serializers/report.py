@@ -33,6 +33,9 @@ class ReportRunSerializer(BaseSerializer):
         )
         represented = super().to_representation(row)
         represented["summary"] = summary
+        represented["inbox_delivery"] = "unconfirmed"
+        if "delivery_attempts" in row:
+            represented["delivery_attempts"] = row["delivery_attempts"]
         return represented
 
 
@@ -56,4 +59,13 @@ class ReportDeliveryResultSerializer(BaseSerializer):
         }
         if "error" in result and result["error"] is not None:
             serialized["error"] = str(result["error"])
+        for field in (
+            "message_id",
+            "smtp_code",
+            "accepted_recipients",
+            "refused_recipients",
+            "inbox_delivery",
+        ):
+            if field in result:
+                serialized[field] = result[field]
         return serialized

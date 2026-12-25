@@ -41,10 +41,11 @@ class ReportItemView(GenericAPIView):
     serializer_class = ReportRunSerializer
 
     def get(self, report_id: int) -> Any:
-        db = get_services().db
-        row = db.fetch_one("SELECT * FROM report_runs WHERE id = ?", (report_id,))
+        services = get_services()
+        row = services.db.fetch_one("SELECT * FROM report_runs WHERE id = ?", (report_id,))
         if row is None:
             return self.error_response("not_found", 404)
+        row["delivery_attempts"] = services.reports.delivery_history(report_id)
         return self.serialized_response(row, envelope="report")
 
 

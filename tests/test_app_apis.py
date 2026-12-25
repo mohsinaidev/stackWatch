@@ -398,5 +398,14 @@ def test_monitoring_and_notifications_apis(tmp_path: Path) -> None:
         headers=csrf_headers,
     )
     assert deliver_report.status_code == 200
-    assert deliver_report.get_json() == {"ok": True, "status": "smtp_accepted"}
+    result = deliver_report.get_json()
+    assert result["ok"] is True
+    assert result["status"] == "smtp_accepted"
+    assert result["smtp_code"] is None  # Legacy injected sender has no protocol receipt.
+    assert result["inbox_delivery"] == "unconfirmed"
+    assert result["message_id"] == smtp_sent[0]["message_id"]
     assert len(smtp_sent) == 1
+
+    detail = client.get(f"/api/v1/notifications/reports/{report_id}", headers=headers).get_json()["report"]
+    assert detail["inbox_delivery"] == "unconfirmed"
+    assert detail["delivery_attempts"][0]["message_id"] == result["message_id"]
