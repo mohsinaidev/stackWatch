@@ -1,4 +1,4 @@
-.PHONY: help setup run validate test lint format fix typecheck check ci security gitleaks cert clean
+.PHONY: help setup run validate seed seed-permissions create-superuser test lint format fix typecheck check ci security gitleaks build cert clean
 
 help:
 	@printf "\n"
@@ -6,10 +6,13 @@ help:
 	@printf "\033[90m  ─────────────────────────────────────────────────────\033[0m\n"
 	@printf "\n"
 	@printf "\033[1;33m  RUNTIME\033[0m\n"
-	@printf "  \033[32mmake setup\033[0m       Bootstrap uv/deps, directories, .env, and TLS certs\n"
-	@printf "  \033[32mmake run\033[0m         Start stackWatch with Gunicorn\n"
-	@printf "  \033[32mmake validate\033[0m    Validate .env configuration and TLS files\n"
-	@printf "  \033[32mmake cert\033[0m        Generate a locally-trusted cert with mkcert → certs/\n"
+	@printf "  \033[32mmake setup\033[0m            Bootstrap uv/deps, directories, .env, TLS certs, and core seed\n"
+	@printf "  \033[32mmake run\033[0m              Start stackWatch with Gunicorn\n"
+	@printf "  \033[32mmake validate\033[0m         Validate .env configuration and TLS files\n"
+	@printf "  \033[32mmake seed\033[0m             Seed default roles and .env admin superuser\n"
+	@printf "  \033[32mmake seed-permissions\033[0m Seed all event definitions and role permissions\n"
+	@printf "  \033[32mmake create-superuser\033[0m Configure an Admin superuser interactively from the CLI\n"
+	@printf "  \033[32mmake cert\033[0m             Generate a locally-trusted cert with mkcert → certs/\n"
 	@printf "\n"
 	@printf "\033[1;33m  DEVELOPMENT\033[0m\n"
 	@printf "  \033[32mmake ci\033[0m          Full CI pipeline (format + lint + typecheck + test + gitleaks)\n"
@@ -21,6 +24,7 @@ help:
 	@printf "  \033[32mmake typecheck\033[0m   Run mypy type checker\n"
 	@printf "  \033[32mmake security\033[0m    Run all security checks (bandit + pip-audit + gitleaks)\n"
 	@printf "  \033[32mmake gitleaks\033[0m    Scan for secrets with Gitleaks\n"
+	@printf "  \033[32mmake build\033[0m       Build source distribution and wheel into dist/\n"
 	@printf "  \033[32mmake clean\033[0m       Remove build caches, coverage, and SARIF artifacts\n"
 	@printf "\n"
 
@@ -29,13 +33,23 @@ setup:
 	@./setup.sh
 
 run:
-	uv run gunicorn -c gunicorn.conf.py "stackwatch.wsgi:get_app()"
+	uv run gunicorn -c gunicorn.conf.py "config.wsgi:get_app()"
 
 validate:
 	uv run stackwatch validate-config --env-file .env --require-tls
 
+seed:
+	uv run python -m src.core.seed --env-file .env
+
+seed-permissions:
+	uv run python -m src.permissions.commands.seed_permissions --env-file .env
+
+create-superuser:
+	@chmod +x scripts/create_superuser.sh
+	@./scripts/create_superuser.sh
+
 test:
-	uv run pytest --cov=stackwatch --cov-report=term-missing -v
+	uv run pytest --cov=config --cov=src --cov-report=term-missing -v
 	node --test tests/fcm_notifications.test.cjs
 
 lint:
@@ -48,7 +62,7 @@ fix:
 	uv run ruff check . --fix
 
 typecheck:
-	uv run mypy src
+	uv run mypy config src
 
 gitleaks:
 	@if git rev-parse --verify HEAD >/dev/null 2>&1; then \
@@ -58,7 +72,7 @@ gitleaks:
 	fi
 
 security:
-	uv run bandit -r src/ --confidence-level high --severity-level medium --format screen
+	uv run bandit -r config/ src/ --confidence-level high --severity-level medium --format screen
 	uv run pip-audit
 	$(MAKE) gitleaks
 
@@ -70,6 +84,9 @@ ci:
 	$(MAKE) typecheck
 	$(MAKE) test
 	$(MAKE) gitleaks
+
+build:
+	uv build --out-dir dist
 
 cert:
 	@mkdir -p certs && chmod 700 certs
