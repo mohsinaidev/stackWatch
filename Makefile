@@ -1,4 +1,4 @@
-.PHONY: help setup run validate seed seed-permissions create-superuser test lint format fix typecheck check ci security gitleaks build cert clean
+.PHONY: help setup run validate seed seed-permissions create-superuser colima-up colima-status colima-logs colima-down colima-stop test lint format fix typecheck check ci security gitleaks build cert benchmark-ram clean
 
 help:
 	@printf "\n"
@@ -6,8 +6,13 @@ help:
 	@printf "\033[90m  ─────────────────────────────────────────────────────\033[0m\n"
 	@printf "\n"
 	@printf "\033[1;33m  RUNTIME\033[0m\n"
-	@printf "  \033[32mmake setup\033[0m            Bootstrap uv/deps, directories, .env, TLS certs, and core seed\n"
-	@printf "  \033[32mmake run\033[0m              Start stackWatch with Gunicorn\n"
+	@printf "  \033[32mmake setup\033[0m            Bootstrap uv/deps, .env, TLS certs, seed, and launch Colima runtime\n"
+	@printf "  \033[32mmake run\033[0m              Start stackWatch natively with Gunicorn\n"
+	@printf "  \033[32mmake colima-up\033[0m        Start RAM-bounded Colima VM and run stackWatch container\n"
+	@printf "  \033[32mmake colima-status\033[0m    Show Colima VM status and live container RAM usage\n"
+	@printf "  \033[32mmake colima-logs\033[0m      Tail stackWatch logs inside Colima\n"
+	@printf "  \033[32mmake colima-down\033[0m      Stop stackWatch container inside Colima\n"
+	@printf "  \033[32mmake colima-stop\033[0m      Stop stackWatch container and Colima VM\n"
 	@printf "  \033[32mmake validate\033[0m         Validate .env configuration and TLS files\n"
 	@printf "  \033[32mmake seed\033[0m             Seed default roles and .env admin superuser\n"
 	@printf "  \033[32mmake seed-permissions\033[0m Seed all event definitions and role permissions\n"
@@ -24,8 +29,9 @@ help:
 	@printf "  \033[32mmake typecheck\033[0m   Run mypy type checker\n"
 	@printf "  \033[32mmake security\033[0m    Run all security checks (bandit + pip-audit + gitleaks)\n"
 	@printf "  \033[32mmake gitleaks\033[0m    Scan for secrets with Gitleaks\n"
-	@printf "  \033[32mmake build\033[0m       Build source distribution and wheel into dist/\n"
-	@printf "  \033[32mmake clean\033[0m       Remove build caches, coverage, and SARIF artifacts\n"
+	@printf "  \033[32mmake build\033[0m        Build source distribution and wheel into dist/\n"
+	@printf "  \033[32mmake benchmark-ram\033[0m Run isolated cgroup v2 RAM benchmark and cap matrix\n"
+	@printf "  \033[32mmake clean\033[0m        Remove build caches, coverage, and SARIF artifacts\n"
 	@printf "\n"
 
 setup:
@@ -34,6 +40,26 @@ setup:
 
 run:
 	uv run gunicorn -c gunicorn.conf.py "config.wsgi:get_app()"
+
+colima-up:
+	@chmod +x scripts/colima_env.sh
+	@./scripts/colima_env.sh up
+
+colima-status:
+	@chmod +x scripts/colima_env.sh
+	@./scripts/colima_env.sh status
+
+colima-logs:
+	@chmod +x scripts/colima_env.sh
+	@./scripts/colima_env.sh logs
+
+colima-down:
+	@chmod +x scripts/colima_env.sh
+	@./scripts/colima_env.sh down
+
+colima-stop:
+	@chmod +x scripts/colima_env.sh
+	@./scripts/colima_env.sh stop
 
 validate:
 	uv run stackwatch validate-config --env-file .env --require-tls
@@ -87,6 +113,9 @@ ci:
 
 build:
 	uv build --out-dir dist
+
+benchmark-ram:
+	uv run python scripts/benchmark_memory.py
 
 cert:
 	@mkdir -p certs && chmod 700 certs

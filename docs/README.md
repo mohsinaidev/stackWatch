@@ -7,6 +7,7 @@ stackWatch watches a few servers over read-only SSH (or local Docker) and sends 
 | [Architecture](architecture.md) | Package layout, the single-worker lock, SQLite tables, alert rules, and uptime math | Anyone reading or changing the code |
 | [Configuration reference](configuration.md) | Where settings come from, startup validation, identifier regexes, and every variable with its default | Operators setting up a monitor |
 | [Operations runbook](operations.md) | systemd, restricting the SSH key on target servers, HTTPS and iPhone push, and troubleshooting | Operators running stackWatch |
+| [RAM sizing and benchmark](ram-sizing.md) | Isolated cgroup v2 RAM measurements, OOM cap verification, and factual 24/7 sizing justification | Operators choosing host or container RAM |
 | [HTTP API and CLI reference](api-and-cli.md) | The two CLI commands, routes, cookie, CSRF, and CSP rules, and JSON shapes | Developers working on the web or CLI code |
 | [Development and testing](development.md) | Local setup, `Makefile` targets, test doubles, CI, and checklists for new rules and collectors | Contributors |
 | [Releasing](releasing.md) | The release-please flow, commit prefixes, GitHub Releases, and checking build artifacts | Maintainers |

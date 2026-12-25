@@ -62,14 +62,32 @@ stackWatch only reads state. It does not change files, configuration, or contain
 ```bash
 git clone https://github.com/<your-org>/stackWatch.git
 cd stackWatch
-make setup                        # installs uv/deps, creates .env and local TLS certs
-uv run stackwatch hash-password   # paste ADMIN_PASSWORD_HASH into .env
-make validate && make run
+make setup                        # installs uv/deps, creates .env + TLS certs, provisions Colima (1 GiB VM / 256m container cap)
+make create-superuser             # sets ADMIN_PASSWORD_HASH in .env
+make colima-up                    # starts stackWatch inside Colima (or `make validate && make run` natively)
 ```
+
+If `.env` already has a configured `ADMIN_PASSWORD_HASH`, running `make setup` starts the RAM-bounded Colima server directly. Set `COLIMA_ENABLED=false` to run natively without Colima (for example, on a Linux VPS under `systemd`).
 
 Open `APP_ORIGIN`, sign in, and tap the bell icon to enroll your phone or browser.
 
-You need Python 3.12 or newer (CI runs 3.13), `uv`, the OpenSSH client, and `mkcert` or OpenSSL. Node.js is only needed for the browser FCM tests (CI uses Node 22), and `gitleaks` for secret scans.
+### Monitoring any remote server over SSH independently
+
+Nothing needs to be installed on the servers you watch:
+
+1. Put a dedicated SSH key and host alias (for example `Host prod-app`) in `~/.ssh/config` and add the server's host key to `~/.ssh/known_hosts`.
+2. In `.env`, set `PRODUCTION_ENABLED=true`, `PRODUCTION_SSH_HOST_ALIAS=prod-app`, `PRODUCTION_COMPOSE_DIRECTORY=/path/to/app`, `PRODUCTION_COMPOSE_PROJECT=<project>`, `PRODUCTION_SERVICES=api,worker`, and `PRODUCTION_HEALTH_URL=https://...`.
+3. Restart with `make colima-up` (or `make run`). Inside Colima, `~/.ssh` is mounted read-only and staged for the non-root `stackwatch` user automatically.
+
+### Verified 24/7 RAM footprint
+
+Empirically measured in an isolated cgroup v2 environment with zero swap ([docs/ram-sizing.md](docs/ram-sizing.md)):
+
+- **Steady state:** ~43–51 MiB (`51 MiB / 256 MiB` inside Colima)
+- **Measured worst-case floor (4 concurrent `scrypt` logins + 30-day DB + daily report):** 112 MiB (`96 MiB` OOM-kills; `112 MiB` passes)
+- **Recommended 24/7 allocation (`LLM_ENABLED=false`, remote SSH):** **192–256 MiB** container/service limit (`256m` enforced by default in `docker-compose.yml`), **512 MiB** minimum dedicated Linux VM RAM. Re-verify anytime with `make benchmark-ram`.
+
+You need Python 3.12 or newer (CI runs 3.13), `uv`, the OpenSSH client, and `mkcert` or OpenSSL. Colima + Docker are optional for RAM-bounded containerized local runs; Node.js is only needed for the browser FCM tests (CI uses Node 22), and `gitleaks` for secret scans.
 
 ## Configuration
 

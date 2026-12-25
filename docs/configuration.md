@@ -144,3 +144,18 @@ Only local CLI providers are implemented. Token limits are estimates (characters
 | `LLM_MAX_CALLS_PER_INCIDENT` | `1` | `>= 1` | Triage runs per incident |
 | `LLM_MAX_CALLS_PER_DAY` | `20` | `>= 1` | Triage runs across all incidents in a rolling 24 hours |
 | `LLM_TIMEOUT_SECONDS` | `45` | `>= 3` | CLI timeout, after which the process group is killed |
+
+## Colima and container runtime
+
+Read by `setup.sh`, `scripts/colima_env.sh`, and `docker-compose.yml`. Process environment variables override `.env`.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `COLIMA_ENABLED` | `true` | When `true` and both `colima` and `docker` are installed, `make setup` provisions the dedicated Colima VM and starts stackWatch inside it |
+| `COLIMA_PROFILE` | `stackwatch` | Dedicated Colima profile name (uses `autoActivate: false` so your `default` Docker context is unchanged) |
+| `COLIMA_CPUS` | `1` | vCPUs allocated to the `stackwatch` Colima VM |
+| `COLIMA_MEMORY_GIB` | `1` | RAM in GiB allocated to the `stackwatch` Colima VM (hosts Lima Linux + Docker daemon) |
+| `COLIMA_DISK_GIB` | `10` | Disk size in GiB for the `stackwatch` Colima VM |
+| `STACKWATCH_CONTAINER_MEMORY` | `256m` | Hard zero-swap RAM limit (`mem_limit` and `memswap_limit`) for the stackWatch container (see [docs/ram-sizing.md](ram-sizing.md)) |
+| `STACKWATCH_CONTAINER_CPUS` | `1.0` | CPU limit for the stackWatch container |
+| `STACKWATCH_SSH_DIR` | `~/.ssh` | Host SSH directory mounted read-only into the container and staged with `0700`/`0600` permissions for remote SSH monitoring |
