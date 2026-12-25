@@ -86,7 +86,7 @@ uv run python -m src.core.seed --env-file .env
 
 # 7. Check optional tooling
 echo "Checking optional tools:"
-for tool in mkcert openssl node gitleaks docker ssh; do
+for tool in mkcert openssl node gitleaks colima docker ssh; do
   if command -v "$tool" >/dev/null 2>&1; then
     echo "  [ok] $tool ($(command -v "$tool"))"
   else
@@ -94,17 +94,44 @@ for tool in mkcert openssl node gitleaks docker ssh; do
   fi
 done
 
-# 8. Validate configuration
+# Resolve Colima toggle (.env fallback, process env overrides; default true when colima is installed)
+COLIMA_ENABLED_VAL="${COLIMA_ENABLED:-}"
+if [ -z "$COLIMA_ENABLED_VAL" ] && [ -f .env ]; then
+  COLIMA_ENABLED_VAL="$(grep -E '^COLIMA_ENABLED=' .env | tail -n 1 | cut -d= -f2- | tr -d "\"'" | tr '[:upper:]' '[:lower:]' || true)"
+fi
+COLIMA_ENABLED_VAL="${COLIMA_ENABLED_VAL:-true}"
+
+# 8. Validate configuration and optionally start dedicated Colima RAM-bounded environment
 if grep -q "REPLACE_ME_SALT" .env 2>/dev/null || [ "$NEEDS_PASSWORD" -eq 1 ]; then
+  if [ "$COLIMA_ENABLED_VAL" != "false" ] && [ "$COLIMA_ENABLED_VAL" != "0" ] && command -v colima >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
+    echo ""
+    echo "Provisioning dedicated Colima VM environment (RAM-bounded profile)..."
+    chmod +x scripts/colima_env.sh
+    ./scripts/colima_env.sh ensure
+  fi
   echo ""
   echo "=== Setup complete (admin password required) ==="
   echo "Next steps:"
   echo "  1. Run: make create-superuser  (or: ./scripts/create_superuser.sh)"
   echo "  2. Optionally seed permissions: make seed-permissions"
-  echo "  3. Run: make validate && make run"
+  echo "  3. Start server in Colima: make colima-up  (or natively: make validate && make run)"
 else
   echo "Validating .env configuration..."
   uv run stackwatch validate-config --env-file .env --require-tls
-  echo ""
-  echo "=== Setup complete! Next step: make run ==="
+
+  if [ "$COLIMA_ENABLED_VAL" != "false" ] && [ "$COLIMA_ENABLED_VAL" != "0" ] && command -v colima >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
+    echo ""
+    echo "Starting stackWatch in dedicated Colima RAM-bounded environment..."
+    chmod +x scripts/colima_env.sh
+    ./scripts/colima_env.sh up
+    echo ""
+    echo "=== Setup complete! stackWatch is running inside Colima ==="
+    echo "Manage with: make colima-status | make colima-logs | make colima-down | make colima-stop"
+  else
+    echo ""
+    echo "=== Setup complete! Next step: make run ==="
+    if [ "$COLIMA_ENABLED_VAL" != "false" ] && [ "$COLIMA_ENABLED_VAL" != "0" ]; then
+      echo "(Tip: install Colima + Docker or set COLIMA_ENABLED=false to run directly with 'make run' / systemd.)"
+    fi
+  fi
 fi

@@ -1,0 +1,23 @@
+# Dedicated Colima profile configuration for stackWatch.
+#
+# Sized using the empirical measurements in docs/ram-sizing.md:
+# - Colima VM: 1 GiB RAM, 1 CPU, 10 GiB disk (hosts lightweight Lima Linux + Docker daemon)
+# - stackWatch container (docker-compose.yml): 256 MiB hard zero-swap cap (mem_limit = memswap_limit = 256m)
+#
+# Applied automatically by `make setup` / `scripts/colima_env.sh` under `--profile stackwatch`
+# with `autoActivate: false` so your existing `default` Docker context is never overwritten.
+
+cpu: 1
+memory: 1
+disk: 10
+runtime: docker
+hostname: colima-stackwatch
+autoActivate: false
+
+kubernetes:
+  enabled: false
+
+network:
+  address: false
+
+sshAgent: false
