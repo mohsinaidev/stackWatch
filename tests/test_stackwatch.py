@@ -320,7 +320,7 @@ class StackWatchTestCase(unittest.TestCase):
                 "exit_code": 0,
                 "stdout": "2026-12-25T10:00:02Z Traceback (most recent call last): ValueError password=Secret99\n2026-12-25T10:00:05Z INFO recovered\n",
                 "stderr": "",
-                "truncated": True,
+                "truncated": False,
             },
         ]
         idx = {"i": 0}
@@ -331,11 +331,14 @@ class StackWatchTestCase(unittest.TestCase):
             return r
 
         dl = DockerAndLogCollector(self.db, SSHCollector(runner=fake_runner), clock=self.clock)
+        self.clock.advance(10)
         r1 = dl.collect_service_logs(env, "api", container_id="c1")
         self.assertEqual(len(r1["events"]), 2)
+        self.clock.advance(10)
         r2 = dl.collect_service_logs(env, "api", container_id="c2")
         self.assertEqual(len(r2["events"]), 1)
-        self.assertTrue(r2["gap_detected"])
+        self.assertTrue(r2["container_replaced"])
+        self.assertTrue(r2["caught_up"])
 
         rules = RuleEngine(self.db, self.settings, clock=self.clock)
         touched = rules.evaluate_log_batch("production", "api", r1["events"])
