@@ -6,7 +6,9 @@ import sys
 from pathlib import Path
 
 from config.settings import load_settings, validate_settings
+from src.accounts.services.enrollment import EnrollmentClosedError, EnrollmentPolicy
 from src.core.auth import hash_password
+from src.storage.db import Database
 
 
 def cmd_hash_password() -> int:
@@ -51,11 +53,33 @@ def main(argv: list[str] | None = None) -> int:
     validate_parser.add_argument("--env-file", default=".env")
     validate_parser.add_argument("--require-tls", action="store_true")
 
+    enrollment_parser = subparsers.add_parser(
+        "enrollment", help="Manage local enrollment policy without contacting monitored servers"
+    )
+    enrollment_parser.add_argument("action", choices=("status", "open", "close"))
+    enrollment_parser.add_argument("--env-file", default=".env")
+
     args = parser.parse_args(argv)
     if args.command == "hash-password":
         return cmd_hash_password()
     if args.command == "validate-config":
         return cmd_validate_config(args.env_file, args.require_tls)
+    if args.command == "enrollment":
+        settings = load_settings(env_file=Path(args.env_file))
+        if not settings.enrollment_auto_close:
+            print("Enable ENROLLMENT_AUTO_CLOSE in the local configuration first.", file=sys.stderr)
+            return 2
+        policy = EnrollmentPolicy(Database(settings.sqlite_path), settings)
+        try:
+            if args.action != "status":
+                policy.set_open(args.action == "open")
+        except EnrollmentClosedError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        print(
+            f"Enrollment: {'closed (local access only)' if policy.closed else 'open'}. Device limit: {settings.max_devices}."
+        )
+        return 0
     return 1
 
 

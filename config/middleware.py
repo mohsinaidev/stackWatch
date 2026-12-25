@@ -4,6 +4,7 @@ from flask import Flask, Response, abort, g, request
 
 from config.extensions import get_services
 from config.security import SESSION_COOKIE_NAME
+from src.accounts.services.enrollment import is_loopback_peer
 
 DEFAULT_CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
@@ -35,6 +36,9 @@ class SecurityMiddleware:
         settings = services.settings
         if not settings.is_trusted_host(request.host):
             abort(400)
+        enrollment = services.devices.enrollment
+        if enrollment is not None and enrollment.closed and not is_loopback_peer(request.remote_addr):
+            abort(403, description="Enrollment is closed. Open stackWatch on the monitoring laptop.")
         origin = request.headers.get("Origin")
         if (
             request.method not in {"GET", "HEAD", "OPTIONS"}
