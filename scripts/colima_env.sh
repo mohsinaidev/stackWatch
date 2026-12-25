@@ -46,14 +46,13 @@ PORT="${PORT:-$(read_dotenv_value PORT)}"
 PORT="${PORT:-8443}"
 
 STACKWATCH_HOST_PORT="${STACKWATCH_HOST_PORT:-${PORT}}"
-STACKWATCH_SSH_DIR="${STACKWATCH_SSH_DIR:-$(read_dotenv_value STACKWATCH_SSH_DIR)}"
-STACKWATCH_SSH_DIR="${STACKWATCH_SSH_DIR:-$HOME/.ssh}"
+STACKWATCH_SSH_KEY_FILE="${STACKWATCH_SSH_KEY_FILE:-$(read_dotenv_value STACKWATCH_SSH_KEY_FILE)}"
 STACKWATCH_CONTAINER_NAME="${STACKWATCH_CONTAINER_NAME:-stackwatch}"
 
 DOCKER_CONTEXT="colima-${COLIMA_PROFILE}"
 
 export PORT STACKWATCH_HOST_PORT STACKWATCH_CONTAINER_MEMORY STACKWATCH_CONTAINER_CPUS
-export STACKWATCH_SSH_DIR STACKWATCH_CONTAINER_NAME
+export STACKWATCH_SSH_KEY_FILE STACKWATCH_CONTAINER_NAME
 
 require_colima() {
   if ! command -v colima >/dev/null 2>&1; then
@@ -127,12 +126,21 @@ wait_for_health() {
 }
 
 cmd_up() {
-  ensure_vm
+  if [ -n "${STACKWATCH_SSH_DIR:-$(read_dotenv_value STACKWATCH_SSH_DIR)}" ]; then
+    echo "ERROR: STACKWATCH_SSH_DIR was removed. Select only a monitoring key with STACKWATCH_SSH_KEY_FILE." >&2
+    exit 1
+  fi
   if [ ! -f "${STACKWATCH_ENV_FILE:-.env}" ]; then
     echo "ERROR: ${STACKWATCH_ENV_FILE:-.env} not found. Run 'make setup' first." >&2
     exit 1
   fi
-  mkdir -p "${STACKWATCH_SSH_DIR}"
+  if [ -n "${STACKWATCH_SSH_KEY_FILE}" ] && {
+    [ ! -f "${STACKWATCH_SSH_KEY_FILE}" ] || [ -L "${STACKWATCH_SSH_KEY_FILE}" ] || [ ! -s "${STACKWATCH_SSH_KEY_FILE}" ];
+  }; then
+    echo "ERROR: STACKWATCH_SSH_KEY_FILE must select one existing nonempty regular file, not a directory or symlink." >&2
+    exit 1
+  fi
+  ensure_vm
   check_port_conflict
   echo "Building and starting stackWatch in Colima (${DOCKER_CONTEXT}, container RAM cap=${STACKWATCH_CONTAINER_MEMORY}, zero swap)..."
   docker --context "${DOCKER_CONTEXT}" compose --env-file /dev/null up -d --build

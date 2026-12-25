@@ -8,6 +8,7 @@ This is the planned `v0.2.0` release. After this lands on `main`, release-please
 
 ### Features
 
+- SSH isolation enhancement: the existing Compose configuration mounts only the explicitly selected monitoring key file. Personal SSH directories, config, other keys and agent sockets are not imported. Explicit connection data and verified public host-key pins replace personal SSH config in containers; see [setup and migration](docs/ssh-isolation.md).
 - Single-owner login from `.env`: `ADMIN_USERNAME`, a salted `scrypt` `ADMIN_PASSWORD_HASH`, HMAC-signed `HttpOnly` session cookies, in-memory login throttling, CSRF and Host/Origin checks, and session invalidation by changing `AUTH_CONFIG_VERSION` and restarting.
 - Read-only collection over OpenSSH (`StrictHostKeyChecking=yes`, `BatchMode=yes`) or the local Docker CLI, using seven allowlisted command templates. The monitoring loop uses them for container events, incremental Compose logs, and host disk and memory.
 - HTTP readiness probes with a configurable number of consecutive failures before an outage is confirmed, plus uptime summaries that report coverage and unmonitored gaps separately.

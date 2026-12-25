@@ -7,13 +7,21 @@ import selectors
 import shlex
 import signal
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
+from pathlib import Path
 from typing import IO
 
-from config.settings import SAFE_ALIAS_RE, SAFE_PATH_RE, SAFE_SERVICE_RE, EnvironmentTarget
+from config.settings import (
+    SAFE_ALIAS_RE,
+    SAFE_PATH_RE,
+    SAFE_SERVICE_RE,
+    EnvironmentTarget,
+    isolated_ssh_errors,
+)
 from src.core.redactor import to_utc_iso, utc_now
 
 MAX_STDERR_BYTES = 32768
@@ -185,6 +193,27 @@ def build_ssh_argv(environment: EnvironmentTarget, remote_command: str, timeout_
         "-o",
         "KbdInteractiveAuthentication=no",
     ]
+    if environment.ssh_isolated:
+        errors = isolated_ssh_errors(environment)
+        if errors or not environment.ssh_known_hosts_file:
+            raise UnsafeCommandError("Incomplete isolated SSH configuration: " + " ".join(errors))
+        argv.extend(["-F", "/dev/null"])
+        for option in (
+            "IdentityAgent=none",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "ClearAllForwardings=yes",
+            "RequestTTY=no",
+            "ControlMaster=no",
+            "ControlPath=none",
+            "GlobalKnownHostsFile=/dev/null",
+            "PreferredAuthentications=publickey",
+            f"HostName={environment.ssh_hostname}",
+            f"User={environment.ssh_user}",
+            f"Port={environment.ssh_port}",
+            f"HostKeyAlias={environment.ssh_host_alias}",
+        ):
+            argv.extend(["-o", option])
     if environment.ssh_known_hosts_file:
         argv.extend(["-o", f"UserKnownHostsFile={environment.ssh_known_hosts_file}"])
     if environment.ssh_identity_file:
@@ -208,6 +237,38 @@ class SSHCollector:
         self.clock = clock
 
     def run_template(
+        self,
+        environment: EnvironmentTarget,
+        template_name: str,
+        *,
+        service: str | None = None,
+        since_iso: str | None = None,
+        until_iso: str | None = None,
+        journal_cursor: str = "",
+        tail_lines: int = 200,
+    ) -> SSHCommandResult:
+        with contextlib.ExitStack() as stack:
+            if environment.transport == "ssh" and environment.ssh_isolated:
+                errors = isolated_ssh_errors(environment)
+                if errors:
+                    raise UnsafeCommandError("Incomplete isolated SSH configuration: " + " ".join(errors))
+                directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="stackwatch-ssh-"))
+                known_hosts = Path(directory) / "known_hosts"
+                known_hosts.write_text(
+                    f"{environment.ssh_host_alias} {environment.ssh_host_public_key}\n", encoding="ascii"
+                )
+                environment = replace(environment, ssh_known_hosts_file=str(known_hosts))
+            return self._run_template(
+                environment,
+                template_name,
+                service=service,
+                since_iso=since_iso,
+                until_iso=until_iso,
+                journal_cursor=journal_cursor,
+                tail_lines=tail_lines,
+            )
+
+    def _run_template(
         self,
         environment: EnvironmentTarget,
         template_name: str,

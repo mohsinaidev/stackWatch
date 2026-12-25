@@ -17,6 +17,10 @@ build
 .env.*
 certs
 credentials
+.ssh
+**/.ssh
+*.key
+*.pem
 state
 LOCAL_ACCESS.md
 LOCAL_SETUP.md

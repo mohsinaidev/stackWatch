@@ -29,6 +29,14 @@ Top-level project configuration lives under `config/` (outside `src/`), and appl
 
 ## Process and concurrency model
 
+Container SSH uses a single explicitly selected read-only key-file mount instead
+of an SSH-directory mount. Hostname/account/port and a public server-key pin come
+from configuration. The collector generates a temporary known-hosts file and
+passes `-F /dev/null`, `IdentityAgent=none`, forwarding restrictions and strict
+host verification. No personal SSH config, other private keys or agent socket is
+provided to the application container. Native filesystem access remains governed
+by its OS service account. See [SSH isolation](ssh-isolation.md).
+
 `gunicorn.conf.py` sets one `gthread` worker: `workers = 1`, `threads = 4`, `timeout = 60`, `graceful_timeout = 20`.
 
 1. `create_app()` builds the Flask app and keeps the service objects in `app.extensions["stackwatch"]`.

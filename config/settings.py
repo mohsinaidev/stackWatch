@@ -12,6 +12,7 @@ SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,128}$")
 SAFE_ALIAS_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 SAFE_SERVICE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,255}$")
+CONTAINER_SSH_IDENTITY = "/home/stackwatch/.ssh/monitor_key"
 TIME_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 LOCAL_AGENT_PROVIDERS = frozenset({"auto", "antigravity", "agy", "codex"})
@@ -119,6 +120,35 @@ class EnvironmentTarget:
     docker_context: str = "default"
     event_journal_path: str = ""
     event_journal_reader: str = "/usr/local/libexec/stackwatch-event-journal.py"
+    ssh_isolated: bool = False
+    ssh_hostname: str = ""
+    ssh_user: str = ""
+    ssh_port: int = 22
+    ssh_host_public_key: str = ""
+
+
+def isolated_ssh_errors(environment: EnvironmentTarget) -> list[str]:
+    """Validate explicit connection data without reading any personal SSH files."""
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.serialization import load_ssh_public_key
+
+    errors = []
+    if not re.fullmatch(r"[A-Za-z0-9:.][A-Za-z0-9._:-]{0,252}", environment.ssh_hostname):
+        errors.append("SSH_HOSTNAME must be an explicit hostname or IP address.")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", environment.ssh_user):
+        errors.append("SSH_USER must be an explicit safe account name.")
+    if not 1 <= environment.ssh_port <= 65535:
+        errors.append("SSH_PORT must be between 1 and 65535.")
+    if not environment.ssh_identity_file:
+        errors.append("SSH_IDENTITY_FILE must select a monitoring key.")
+    key = environment.ssh_host_public_key
+    try:
+        if not key or len(key) > 16384 or "\n" in key or "\r" in key:
+            raise ValueError("Expected one public host key")
+        load_ssh_public_key(key.encode("ascii"))
+    except (ValueError, TypeError, UnicodeError, UnsupportedAlgorithm):
+        errors.append("SSH_HOST_PUBLIC_KEY must contain one verified OpenSSH public host key.")
+    return errors
 
 
 @dataclass(frozen=True)
@@ -271,6 +301,8 @@ def load_settings(
     app_origin = get("APP_ORIGIN", "https://localhost:8443")
 
     def build_environment(prefix: str, name: str) -> EnvironmentTarget:
+        container_ssh = _parse_bool(get("STACKWATCH_CONTAINER_SSH", "false"))
+        hostname = get(f"{prefix}_SSH_HOSTNAME")
         return EnvironmentTarget(
             name=name,
             enabled=_parse_bool(get(f"{prefix}_ENABLED", "false")),
@@ -281,7 +313,11 @@ def load_settings(
             services=tuple(_parse_csv(get(f"{prefix}_SERVICES"))),
             health_url=get(f"{prefix}_HEALTH_URL"),
             audit_source=get(f"{prefix}_AUDIT_SOURCE"),
-            ssh_identity_file=get(f"{prefix}_SSH_IDENTITY_FILE"),
+            ssh_identity_file=(
+                CONTAINER_SSH_IDENTITY
+                if container_ssh
+                else get(f"{prefix}_SSH_IDENTITY_FILE") or get("STACKWATCH_SSH_KEY_FILE")
+            ),
             ssh_known_hosts_file=get(f"{prefix}_SSH_KNOWN_HOSTS_FILE"),
             transport=get(f"{prefix}_TRANSPORT", "local" if name == "local" else "ssh"),
             docker_context=get(f"{prefix}_DOCKER_CONTEXT", "default"),
@@ -289,6 +325,11 @@ def load_settings(
             event_journal_reader=get(
                 f"{prefix}_EVENT_JOURNAL_READER", "/usr/local/libexec/stackwatch-event-journal.py"
             ),
+            ssh_isolated=container_ssh or bool(hostname),
+            ssh_hostname=hostname,
+            ssh_user=get(f"{prefix}_SSH_USER"),
+            ssh_port=_parse_int(get(f"{prefix}_SSH_PORT"), 22, minimum_value=1),
+            ssh_host_public_key=get(f"{prefix}_SSH_HOST_PUBLIC_KEY"),
         )
 
     subscription_ttl_raw = get("DEVICE_SUBSCRIPTION_TTL_SECONDS", "")
@@ -447,6 +488,12 @@ def validate_settings(settings: Settings, require_tls_files: bool = False) -> Va
                 report.errors.append(f"{environment_name.upper()}_HEALTH_URL is invalid.")
         if environment.ssh_host_alias and not SAFE_ALIAS_RE.match(environment.ssh_host_alias):
             report.errors.append(f"{environment_name.upper()}_SSH_HOST_ALIAS contains unsafe characters.")
+        if environment.transport == "ssh" and environment.ssh_host_alias and environment.ssh_isolated:
+            report.errors.extend(
+                f"{environment_name.upper()}_{error}" for error in isolated_ssh_errors(environment)
+            )
+            if environment.ssh_identity_file and not Path(environment.ssh_identity_file).is_file():
+                report.errors.append(f"{environment_name.upper()}_SSH_IDENTITY_FILE does not exist.")
         if environment.compose_directory and not SAFE_PATH_RE.match(environment.compose_directory):
             report.errors.append(
                 f"{environment_name.upper()}_COMPOSE_DIRECTORY must be an absolute safe path."

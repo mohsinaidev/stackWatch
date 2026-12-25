@@ -1,24 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Stage read-only host mounts into container-owned 0700/0600 paths so the
-# non-root stackwatch user can run OpenSSH (strict key/config ownership) and
+# Stage explicitly selected secrets into container-owned 0700/0600 paths so the
+# non-root stackwatch user can run OpenSSH (strict key ownership) and
 # Gunicorn TLS regardless of host UID (macOS 501, Linux 1000, etc.).
 
 APP_USER="stackwatch"
 APP_HOME="/home/${APP_USER}"
 
 stage_ssh() {
-  local src="/run/stackwatch-ssh"
-  local dst="${APP_HOME}/.ssh"
-  mkdir -p "${dst}"
-  if [ -d "${src}" ] && [ -n "$(ls -A "${src}" 2>/dev/null || true)" ]; then
-    cp -RL "${src}/." "${dst}/" 2>/dev/null || cp -R "${src}/." "${dst}/"
+  local src="$1"
+  local dst="$2"
+  if [ -e /run/stackwatch-ssh ]; then
+    echo "ERROR: Legacy SSH directory mounts are unsupported. Mount only the selected monitoring key file." >&2
+    exit 1
   fi
-  chown -R "${APP_USER}:${APP_USER}" "${dst}"
+  mkdir -p "${dst}"
+  rm -f "${dst}/monitor_key"
+  # Compose uses the null device when SSH is not configured.
+  if [ -c "${src}" ] && [ "$(stat -c '%t:%T' "${src}")" = "1:3" ]; then
+    chown "${APP_USER}:${APP_USER}" "${dst}"
+    chmod 700 "${dst}"
+    return
+  fi
+  if [ -e "${src}" ] || [ -L "${src}" ]; then
+    if [ ! -f "${src}" ] || [ -L "${src}" ] || [ ! -s "${src}" ]; then
+      echo "ERROR: The monitoring key mount must be one nonempty regular file, not a directory or symlink." >&2
+      exit 1
+    fi
+    cp -- "${src}" "${dst}/monitor_key"
+    chown "${APP_USER}:${APP_USER}" "${dst}/monitor_key"
+    chmod 600 "${dst}/monitor_key"
+  fi
+  chown "${APP_USER}:${APP_USER}" "${dst}"
   chmod 700 "${dst}"
-  find "${dst}" -maxdepth 2 -type f -exec chmod 600 {} + 2>/dev/null || true
-  find "${dst}" -maxdepth 2 -type f \( -name "*.pub" -o -name "known_hosts*" \) -exec chmod 644 {} + 2>/dev/null || true
 }
 
 stage_secret_dir() {
@@ -33,7 +48,7 @@ stage_secret_dir() {
   find "${dst}" -maxdepth 2 -type f -exec chmod 600 {} + 2>/dev/null || true
 }
 
-stage_ssh
+stage_ssh "/run/stackwatch-ssh-key" "${APP_HOME}/.ssh"
 stage_secret_dir "/run/stackwatch-certs" "/app/certs"
 stage_secret_dir "/run/stackwatch-credentials" "/app/credentials"
 

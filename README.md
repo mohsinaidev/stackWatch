@@ -72,7 +72,7 @@ Because stackWatch connects to servers over SSH and pushes alerts to mobile devi
 stackWatch itself only performs read-only checks, but safe operation depends on a few host-level habits:
 
 1. **Keep the web UI private:** Never expose port `8443` to the public internet. By default `BIND_HOST=0.0.0.0` listens on your local network so your phone can enroll over Wi-Fi; on untrusted Wi-Fi use a firewall, or switch `BIND_HOST=127.0.0.1` after enrolling your devices (outbound FCM push notifications still work).
-2. **Restrict the SSH key on every target server:** Docker access is root-equivalent on the target host. Always use a dedicated monitoring SSH key (point `STACKWATCH_SSH_DIR` to a minimal directory containing only that key rather than your entire personal `~/.ssh`) and lock it down in the target server's `~/.ssh/authorized_keys` with `restrict`, `from="<MONITOR_IP>"`, and a forced-command wrapper, or use a read-only Docker socket proxy.
+2. **Restrict the SSH key on every target server:** Docker access is root-equivalent on the target host. Select one dedicated monitoring key file with `STACKWATCH_SSH_KEY_FILE`; the container does not mount your SSH directory, personal config, other keys, or agent. Restrict the monitoring account on the target using an audited forced-command wrapper and scoped Docker reads. See [SSH key isolation](docs/ssh-isolation.md) and [server-side restrictions](docs/ssh-read-only.md).
 3. **Keep `LLM_ENABLED=false` for internet-facing servers:** AI triage is off by default. Leave it off when monitoring public-facing apps so attacker-controlled HTTP log lines cannot be fed into a local AI CLI on your host.
 4. **Enroll only devices you control:** Login is single-owner (`.env` credentials), and LAN HTTPS on iPhone uses a local Root CA (`certs/ca.crt`). Keep `certs/ca.key`, `.env`, and `credentials/` private (`chmod 600`), store `certs/ca.key` outside the runtime directory once certificates are issued, and never ask untrusted users to install your local Root CA.
 
@@ -112,9 +112,9 @@ Before enabling a remote target, follow the [server-enforced read-only SSH requi
 For default snapshot monitoring, nothing needs to be installed on the servers you watch.
 For durable offline lifecycle history, manually install the [host recorder](docs/event-history.md) first:
 
-1. Put a dedicated SSH key and host alias (for example `Host prod-app`) in `~/.ssh/config` and add the server's host key to `~/.ssh/known_hosts`.
-2. In `.env`, set `PRODUCTION_ENABLED=true`, `PRODUCTION_SSH_HOST_ALIAS=prod-app`, `PRODUCTION_COMPOSE_DIRECTORY=/path/to/app`, `PRODUCTION_COMPOSE_PROJECT=<project>`, `PRODUCTION_SERVICES=api,worker`, and `PRODUCTION_HEALTH_URL=https://...`.
-3. Restart with `make colima-up` (or `make run`). Inside Colima, `~/.ssh` is mounted read-only and staged for the non-root `stackwatch` user automatically.
+1. Manually provision a dedicated, server-restricted monitoring identity and verify the server's public host key through a trusted channel. No personal SSH directory is needed by the container.
+2. Select its one private key file with `STACKWATCH_SSH_KEY_FILE`. Supply `<ENV>_SSH_HOST_ALIAS` (a label), `<ENV>_SSH_HOSTNAME`, `<ENV>_SSH_USER`, `<ENV>_SSH_PORT`, and `<ENV>_SSH_HOST_PUBLIC_KEY` in `.env`, plus the existing Compose/service settings. Public host keys are server identity pins, not private credentials.
+3. Follow the [SSH isolation setup and upgrade guide](docs/ssh-isolation.md). Container startup uses only the selected key and explicit connection data, with strict host verification. Staging and production activation and verification are manual-only.
 
 ### Verified 24/7 RAM footprint
 

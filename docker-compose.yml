@@ -18,13 +18,20 @@ services:
       PORT: ${PORT:-8443}
       STATE_DIRECTORY: /app/state
       SQLITE_PATH: /app/state/stackwatch.sqlite3
+      STACKWATCH_CONTAINER_SSH: "true"
     volumes:
       # Mounted directly instead of Compose env_file so '$' in scrypt ADMIN_PASSWORD_HASH is never interpolated.
       - ${STACKWATCH_ENV_FILE:-./.env}:/app/.env:ro
       - ${STACKWATCH_CERTS_DIR:-./certs}:/run/stackwatch-certs:ro
       - ${STACKWATCH_CREDENTIALS_DIR:-./credentials}:/run/stackwatch-credentials:ro
       - ${STACKWATCH_STATE_DIR:-./state}:/app/state
-      - ${STACKWATCH_SSH_DIR:-~/.ssh}:/run/stackwatch-ssh:ro
+      # No directory mounts: /dev/null exposes no SSH credentials when no key is selected.
+      - type: bind
+        source: ${STACKWATCH_SSH_KEY_FILE:-/dev/null}
+        target: /run/stackwatch-ssh-key
+        read_only: true
+        bind:
+          create_host_path: false
     cap_drop:
       - ALL
     cap_add:
