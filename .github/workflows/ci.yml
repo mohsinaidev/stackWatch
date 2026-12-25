@@ -29,10 +29,10 @@ jobs:
           node-version: "22"
 
       - name: Typecheck
-        run: uv run mypy src
+        run: uv run mypy config src
 
       - name: Run Python tests
-        run: uv run pytest --cov=src --cov-report=term-missing -v
+        run: uv run pytest --cov=config --cov=src --cov-report=term-missing -v
 
       - name: Run Node FCM tests
-        run: node --test src/web/tests/fcm_notifications.test.cjs
+        run: node --test tests/fcm_notifications.test.cjs
