@@ -1,7 +1,7 @@
 # ADR 0002: One Gunicorn `gthread` worker with an `flock` lock and a SQLite outbox
 
 - Status: Accepted
-- Scope: `gunicorn.conf.py`, `src/stackwatch/monitoring/supervisor.py`, `src/stackwatch/storage/db.py`
+- Scope: `gunicorn.conf.py`, `src/monitoring/supervisor.py`, `src/storage/db.py`
 
 ## Context
 

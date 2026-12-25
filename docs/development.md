@@ -18,7 +18,7 @@ make validate
 | --- | --- |
 | `make ci` | `ruff format --check`, `ruff check`, `mypy src`, `pytest` with coverage, the Node FCM tests, and `gitleaks` |
 | `make check` | Lint, typecheck, and all tests, without `gitleaks` |
-| `make test` | `uv run pytest --cov=stackwatch --cov-report=term-missing -v` and `node --test tests/fcm_notifications.test.cjs` |
+| `make test` | `uv run pytest --cov=src --cov-report=term-missing -v` and `node --test tests/fcm_notifications.test.cjs` |
 | `make lint` | `uv run ruff check .` |
 | `make format` | `uv run ruff format .` |
 | `make fix` | `ruff` autofixes |
@@ -33,7 +33,7 @@ make validate
 
 | Dependency | `create_app()` parameter | Production default |
 | --- | --- | --- |
-| Clock | `clock` | `stackwatch.core.redactor.utc_now` |
+| Clock | `clock` | `src.core.redactor.utc_now` |
 | SSH / local Docker | `ssh_runner` | `subprocess.Popen` in `SSHCollector` |
 | HTTP probe | `http_probe` | `default_http_probe` (`urllib.request`) |
 | FCM transport | `fcm_transport` | `FCMHttpV1Transport` |
@@ -66,7 +66,7 @@ Style settings are in `pyproject.toml`: `ruff` targets `py312` with `line-length
 
 ### Adding a new alert rule
 
-1. Use one of the existing `NOTIFICATION_CATEGORIES` in `src/stackwatch/core/config.py`.
+1. Use one of the existing `NOTIFICATION_CATEGORIES` in `src/core/config.py`.
 2. Choose a stable, low-cardinality `fingerprint` so repeat hits group into one incident.
 3. Run untrusted text through `redact_text()` before it goes into a title, a push body, or `evidence`. `upsert_incident` stores `evidence` as given.
 4. Respect `RULE_SUPPRESSIONS` for log-based rules, and call `resolve_by_fingerprint` if the condition has a clear healthy state.
@@ -76,7 +76,7 @@ Style settings are in `pyproject.toml`: `ruff` targets `py312` with `line-length
 
 New templates are welcome as long as they only read state. They must not write files, change data, or touch running containers (no writes, restarts, deletes, or `docker exec`).
 
-1. Add the template to `build_remote_command()` in `src/stackwatch/collectors/ssh.py`. Check every argument against `SAFE_ALIAS_RE`, `SAFE_PATH_RE`, `SAFE_SERVICE_RE`, or `SAFE_TOKEN_RE`, and quote it with `shlex.quote()`. Remember that the remote side runs the string through a login shell.
+1. Add the template to `build_remote_command()` in `src/collectors/ssh.py`. Check every argument against `SAFE_ALIAS_RE`, `SAFE_PATH_RE`, `SAFE_SERVICE_RE`, or `SAFE_TOKEN_RE`, and quote it with `shlex.quote()`. Remember that the remote side runs the string through a login shell.
 2. Keep the output bounded, and check how `build_local_commands()` runs it without a shell when `LOCAL_TRANSPORT=local`.
 3. Add tests that unsafe arguments and unknown templates raise `UnsafeCommandError`.
 4. Add the command to the table in the [operations runbook](operations.md) so operators can update their `authorized_keys` wrappers.

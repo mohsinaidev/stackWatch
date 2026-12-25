@@ -1,7 +1,7 @@
 # ADR 0001: Stateless `.env` authentication with no auth tables
 
 - Status: Accepted
-- Scope: `src/stackwatch/core/auth.py`, `src/stackwatch/web/app.py`, `src/stackwatch/storage/db.py`
+- Scope: `src/core/auth.py`, `src/web/app.py`, `src/storage/db.py`
 
 ## Context
 

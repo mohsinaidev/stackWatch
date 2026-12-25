@@ -4,7 +4,7 @@ stackWatch has two CLI commands for setup and a small Flask app for sign-in, Roo
 
 ## CLI
 
-Run commands as `uv run stackwatch <command>` (`src/stackwatch/cli.py`).
+Run commands as `uv run stackwatch <command>` (`src/cli.py`).
 
 ### `hash-password`
 
@@ -35,7 +35,7 @@ Exits `0` when valid (warnings go to stdout) and `2` when there are errors (prin
 
 ## Request handling and security headers
 
-Every request goes through `load_request_context` and `apply_security_headers` in `src/stackwatch/web/app.py`.
+Every request goes through `load_request_context` and `apply_security_headers` in `src/web/app.py`.
 
 - Request bodies are limited to `MAX_CONTENT_LENGTH = 262144` bytes (256 KiB).
 - A request whose `Host` is not in `trusted_hosts` gets `400 Bad Request`.

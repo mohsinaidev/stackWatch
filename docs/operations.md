@@ -92,7 +92,7 @@ command="/usr/local/bin/stackwatch-ro",restrict,from="<MONITOR_IP>" ssh-ed25519 
 - `from="<MONITOR_IP>"` only accepts the key from the stackWatch host.
 - `command="/usr/local/bin/stackwatch-ro"` runs a wrapper instead of the requested command. The repository does not ship this script; you write it. It should match `$SSH_ORIGINAL_COMMAND` against patterns for the templates above (they contain variable parts such as `--since`, `--tail`, and quoted service names) and exit non-zero for anything else.
 
-Another option is to point Docker reads at a read-only Docker socket proxy (for example one configured with `POST=0`) instead of the real socket. If you add templates in `src/stackwatch/collectors/ssh.py`, update the table above and your wrapper.
+Another option is to point Docker reads at a read-only Docker socket proxy (for example one configured with `POST=0`) instead of the real socket. If you add templates in `src/collectors/ssh.py`, update the table above and your wrapper.
 
 ## TLS and iPhone Web Push
 

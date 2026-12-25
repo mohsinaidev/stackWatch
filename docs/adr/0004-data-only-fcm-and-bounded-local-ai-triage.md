@@ -1,7 +1,7 @@
 # ADR 0004: Data-only FCM payloads, accurate delivery states, and AI triage after push
 
 - Status: Accepted
-- Scope: `src/stackwatch/notifications/fcm.py`, `src/stackwatch/web/static/js/fcm.js`, `src/stackwatch/ai/investigator.py`, `src/stackwatch/monitoring/supervisor.py`
+- Scope: `src/web/services/firebase_client.py`, `src/web/services/notification.py`, `static/js/fcm.js`, `src/ai/investigator.py`, `src/monitoring/supervisor.py`
 
 ## Context
 
