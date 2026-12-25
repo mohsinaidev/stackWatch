@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Sign in — stackWatch{% endblock %}
+{% block content %}
+<div class="badge">
+  <span class="dot"></span>
+  SERVER MONITOR
+</div>
+<h1>stackWatch</h1>
+<div class="subtitle">Sign in to enable real-time server alert notifications.</div>
+
+{% if error %}
+<div class="alert alert-danger" role="alert">{{ error }}</div>
+{% endif %}
+
+<form method="post" action="/login" class="stack-form">
+  <div class="file-box">
+    <label class="field">
+      <span>Username</span>
+      <input type="text" name="username" autocomplete="username" required />
+    </label>
+    <label class="field">
+      <span>Password</span>
+      <input type="password" name="password" autocomplete="current-password" required />
+    </label>
+  </div>
+  <button type="submit" class="download-btn">
+    <svg class="btn-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+      <polyline points="10 17 15 12 10 7" />
+      <line x1="15" y1="12" x2="3" y2="12" />
+    </svg>
+    <span>Sign in</span>
+  </button>
+</form>
+
+<details class="instructions-details">
+  <summary class="instructions-summary">Trust this server on iPhone / Desktop</summary>
+  <div class="instructions-content">
+    <p>Download and trust this server's local Root CA to avoid certificate warnings:</p>
+    {% if has_public_ca %}
+    <a href="/setup/certificate/ca.crt" class="ca-download-link">
+      <span class="secondary-btn">
+        <svg class="btn-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+        <span>Download Root CA Certificate (.crt)</span>
+      </span>
+    </a>
+    {% endif %}
+    <div class="steps">
+      <h4>iOS / iPhone:</h4>
+      <ol>
+        <li>Download and install the Root CA profile.</li>
+        <li><strong>Settings</strong> &rarr; <strong>General</strong> &rarr; <strong>About</strong> &rarr; <strong>Certificate Trust Settings</strong>.</li>
+        <li>Enable full trust for the <strong>stackWatch</strong> root CA.</li>
+      </ol>
+      <h4>Desktop (Chrome / Chromium):</h4>
+      <ol>
+        <li>Import the downloaded <code>.crt</code> into your local trust store (NSS DB or OS CA store).</li>
+        <li>Restart the browser and reopen this page over HTTPS.</li>
+      </ol>
+    </div>
+    <a href="/setup/certificate" class="link-btn guide-link">Full HTTPS setup guide</a>
+  </div>
+</details>
+
+<div class="footer">Encrypted session &middot; local monitor</div>
+{% endblock %}
